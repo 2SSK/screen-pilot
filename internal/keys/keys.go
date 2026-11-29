@@ -87,10 +87,18 @@ func TextArgv(text string, xwayland bool) ([]string, error) {
 	return []string{"wtype", "-s", "80", "--", text}, nil
 }
 
-// ChordArgv presses a chord in the focused window.
-func ChordArgv(c Chord, xwayland bool) []string {
+// MaxHoldMS caps how long a key may be held.
+const MaxHoldMS = 5000
+
+// ChordArgv presses a chord in the focused window; holdMS > 0 holds it down that long (walking in games).
+func ChordArgv(c Chord, xwayland bool, holdMS int) []string {
+	combo := strings.Join(append(append([]string{}, c.Mods...), c.Key), "+")
+	secs := fmt.Sprintf("%.3f", float64(holdMS)/1000)
 	if xwayland {
-		return append(append([]string{}, xprime...), "key", "--", strings.Join(append(append([]string{}, c.Mods...), c.Key), "+"))
+		if holdMS > 0 {
+			return append(append([]string{}, xprime...), "keydown", combo, "sleep", secs, "keyup", combo)
+		}
+		return append(append([]string{}, xprime...), "key", "--", combo)
 	}
 	argv := []string{"wtype", "-s", "80"}
 	wm := make([]string, len(c.Mods))
@@ -103,7 +111,11 @@ func ChordArgv(c Chord, xwayland bool) []string {
 	for _, m := range wm {
 		argv = append(argv, "-M", m)
 	}
-	argv = append(argv, "-k", c.Key)
+	if holdMS > 0 {
+		argv = append(argv, "-P", c.Key, "-s", fmt.Sprint(holdMS), "-p", c.Key)
+	} else {
+		argv = append(argv, "-k", c.Key)
+	}
 	for i := len(wm) - 1; i >= 0; i-- {
 		argv = append(argv, "-m", wm[i])
 	}

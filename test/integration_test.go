@@ -152,13 +152,18 @@ func TestDriveRealApps(t *testing.T) {
 				clear = "shift+home"
 			}
 			for _, k := range []string{"end", clear, "backspace"} {
-				if _, err := p.Key(ctx, k); err != nil {
+				if _, err := p.Key(ctx, k, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if lines := waitFor(t, logFile, "text"); strings.TrimSpace(lines[len(lines)-1]) != "text" {
 				t.Fatalf("field not cleared: %v", lines)
 			}
+			// Holding a key down long enough triggers autorepeat: more than one x lands in the field.
+			if _, err := p.Key(ctx, "x", 1200); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, logFile, "text xxx")
 			// Right-click at image (400, 500): layout = window origin + (400, 500) / scale.
 			img := rep.Result["image"].(map[string]any)
 			scale := float64(img["width"].(int)) / float64(w.Rect.Width)

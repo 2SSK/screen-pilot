@@ -56,7 +56,8 @@ type TypeIn struct {
 
 // KeyIn is the key tool input.
 type KeyIn struct {
-	Chord string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, ctrl+s, alt+f4, ctrl+shift+t"`
+	Chord  string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, ctrl+s, alt+f4, ctrl+shift+t"`
+	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the key down this many ms (0..5000), e.g. to walk in a game"`
 }
 
 // New builds the MCP server.
@@ -86,9 +87,9 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			return reply(p.Type(ctx, in.Text, in.NotSecret))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "key",
-		Description: "Press a key or chord in the attached app. Paste chords are refused on login screens. Returns a screenshot."},
+		Description: "Press a key or chord in the attached app; hold_ms holds it (walking in games). Paste chords are refused on login screens. Returns a screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
-			return reply(p.Key(ctx, in.Chord))
+			return reply(p.Key(ctx, in.Chord, in.HoldMS))
 		})
 	return s
 }

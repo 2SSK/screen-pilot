@@ -38,14 +38,14 @@ func TestParse(t *testing.T) {
 func TestArgv(t *testing.T) {
 	c, _ := Parse("ctrl+shift+t")
 	want := []string{"wtype", "-s", "80", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"}
-	if got := ChordArgv(c, false); !slices.Equal(got, want) {
+	if got := ChordArgv(c, false, 0); !slices.Equal(got, want) {
 		t.Fatalf("wtype argv = %v", got)
 	}
-	if got := ChordArgv(c, true); got[0] != "xdotool" || got[len(got)-1] != "ctrl+shift+t" {
+	if got := ChordArgv(c, true, 0); got[0] != "xdotool" || got[len(got)-1] != "ctrl+shift+t" {
 		t.Fatalf("xdotool argv = %v", got)
 	}
 	s, _ := Parse("super+a")
-	if got := ChordArgv(s, false); got[4] != "logo" {
+	if got := ChordArgv(s, false, 0); got[4] != "logo" {
 		t.Fatalf("super should map to logo: %v", got)
 	}
 	if a, err := TextArgv("hi", true); err != nil || a[0] != "xdotool" || a[len(a)-1] != "hi" || a[len(a)-2] != "--" {
@@ -55,5 +55,15 @@ func TestArgv(t *testing.T) {
 		if _, err := TextArgv(bad, false); err == nil {
 			t.Errorf("TextArgv(%q) should fail", bad[:min(len(bad), 5)])
 		}
+	}
+}
+
+func TestHoldArgv(t *testing.T) {
+	c, _ := Parse("w")
+	if got := ChordArgv(c, true, 1500); !slices.Equal(got[len(got)-6:], []string{"keydown", "w", "sleep", "1.500", "keyup", "w"}) {
+		t.Fatalf("xdotool hold = %v", got)
+	}
+	if got := ChordArgv(c, false, 1500); !slices.Equal(got[3:], []string{"-P", "w", "-s", "1500", "-p", "w"}) {
+		t.Fatalf("wtype hold = %v", got)
 	}
 }

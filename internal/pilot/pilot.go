@@ -281,15 +281,19 @@ func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, e
 	})
 }
 
-// Key presses a key chord in the attached app. Paste chords count as typing a secret.
-func (p *Pilot) Key(ctx context.Context, chord string) (Reply, error) {
-	return p.do(ctx, "key", map[string]any{"chord": chord}, func(ctx context.Context) (Reply, error) {
+// Key presses a key chord in the attached app, optionally holding it for holdMS (e.g. to walk in a game).
+// Paste chords count as typing a secret.
+func (p *Pilot) Key(ctx context.Context, chord string, holdMS int) (Reply, error) {
+	return p.do(ctx, "key", map[string]any{"chord": chord, "hold_ms": holdMS}, func(ctx context.Context) (Reply, error) {
 		return p.keyboard(ctx, func(w sway.Window) ([]string, error) {
+			if holdMS < 0 || holdMS > keys.MaxHoldMS {
+				return nil, fmt.Errorf("hold_ms must be 0..%d", keys.MaxHoldMS)
+			}
 			c, err := keys.Parse(chord)
 			if err != nil {
 				return nil, err
 			}
-			return keys.ChordArgv(c, w.XWayland()), nil
+			return keys.ChordArgv(c, w.XWayland(), holdMS), nil
 		}, PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")), map[string]any{"key": chord})
 	})
 }

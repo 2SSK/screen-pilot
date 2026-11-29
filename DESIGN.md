@@ -18,7 +18,7 @@ you:    screen-pilot detach  (kill switch, bind it to a key)
 | `screenshot` | focus the app, capture its focused window (`grim -g <rect>`), long edge ≤ 1280 px |
 | `click x y [button] [count]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release` |
 | `type text [not_secret]` | `wtype` (Wayland) or `xdotool` (Xwayland); ≤ 2000 chars |
-| `key chord` | e.g. `ctrl+s`, `enter`, `alt+f4` |
+| `key chord [hold_ms]` | e.g. `ctrl+s`, `enter`, `alt+f4`; `hold_ms` (≤ 5000) holds it down, e.g. to walk in a game |
 
 Every action focuses the attached app first, then returns a fresh screenshot.
 
@@ -52,7 +52,7 @@ covering a click. Each look-act step takes ~0.5–1 s, so fast real-time games a
 | `internal/server` | MCP stdio wiring (official Go SDK) |
 
 Tests: `make test` (fakes, `-race`), `make test-integration` (a throwaway nested sway window drives real GTK and
-Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, golangci-lint, uinput grep).
+Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, golangci-lint, uinput grep). `scripts/record-demo.sh` re-records `docs/demo.gif` with a real Claude run in a nested sway. Pushing a `v*` tag runs `.github/workflows/release.yml`: tests, static linux amd64/arm64 binaries, GitHub release (what `scripts/install.sh` downloads).
 
 ## Findings that shaped it
 

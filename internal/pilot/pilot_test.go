@@ -235,7 +235,7 @@ func TestEveryCallIsLoggedAndTokensMasked(t *testing.T) {
 	p, _ := setup(t, true, false, "Save")
 	ctx := context.Background()
 	_, _ = p.Type(ctx, "key ghp_abcdefghij1234567890XYZ", false)
-	_, _ = p.Key(ctx, "hyper+x") // refused: bad chord
+	_, _ = p.Key(ctx, "hyper+x", 0) // refused: bad chord
 	data, err := os.ReadFile(p.Log.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -259,10 +259,10 @@ func TestNoLogNoActions(t *testing.T) {
 
 func TestPasteIntoLoginNeedsHandover(t *testing.T) {
 	p, _ := setup(t, false, true, "Sign in")
-	if _, err := p.Key(context.Background(), "ctrl+v"); code(err) != ESecret {
+	if _, err := p.Key(context.Background(), "ctrl+v", 0); code(err) != ESecret {
 		t.Fatalf("want ESecret, got %v", err)
 	}
-	if _, err := p.Key(context.Background(), "tab"); err != nil {
+	if _, err := p.Key(context.Background(), "tab", 0); err != nil {
 		t.Fatalf("tab must be allowed: %v", err)
 	}
 }
