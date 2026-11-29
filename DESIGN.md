@@ -1,0 +1,69 @@
+# screen-pilot: design
+
+## What
+
+An MCP server that lets an AI agent operate **one window you attach** on your sway desktop (plus that app's own
+dialogs). You choose the window; `detach` stops the agent instantly. Go, one static binary, no daemon.
+
+## Flow
+
+```
+you:    screen-pilot launch -- CMD   |   screen-pilot attach (click a window)   →  target.json
+agent:  screenshot → decide → click / type / key → (returned screenshot) → …
+you:    screen-pilot detach  (kill switch, bind it to a key)
+```
+
+| Tool | Does |
+|---|---|
+| `screenshot` | focus the app, capture its focused window (`grim -g <rect>`), long edge ≤ 1280 px |
+| `click x y [button] [count]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release` |
+| `type text [not_secret]` | `wtype` (Wayland) or `xdotool` (Xwayland); ≤ 2000 chars |
+| `key chord` | e.g. `ctrl+s`, `enter`, `alt+f4` |
+
+Every action focuses the attached app first, then returns a fresh screenshot.
+
+## Safety
+
+| Rule | How |
+|---|---|
+| One app only | Target = container id + pid (a reused id with another pid counts as gone). Acts on the focused window only if it has the target's pid |
+| Clicks land where seen | Refused if no screenshot yet or the window moved/resized (`E_STALE_SCREENSHOT`), outside the window, or covered by another app's floating window (`E_OCCLUDED`) |
+| No secrets | `type`, and paste chords in `key`, are refused on windows titled like login/password/2FA/payment (`E_SECRET`); the agent asks you in chat instead. `not_secret` exists for visible fields like a username |
+| No raw input devices | Never `ydotool`, `/dev/uinput`, `/dev/input/*`; the runner refuses them |
+| No shell | Every command is an argv with a minimal explicit env and a timeout (`internal/run`) |
+| Everything logged | One JSON line per call in `~/.local/state/screen-pilot/actions.jsonl` (0600, rotates at 10 MB, one old file kept), written before the reply; tokens masked; unwritable log ⇒ nothing runs (`E_LOG`) |
+| Kill switch | `detach` removes the target; every tool then returns `E_NO_TARGET` |
+
+Limits: the agent shares your real mouse and keyboard (don't use the machine while it acts, and focus moves to
+the attached app). Notifications or bars drawn over the window show in screenshots and are not detected as
+covering a click. Each look-act step takes ~0.5–1 s, so fast real-time games are out of reach this way.
+
+## Code
+
+| Package | Owns |
+|---|---|
+| `cmd/screen-pilot` | CLI: launch, attach, detach, status, serve |
+| `internal/run` | shell-free command runner, forbidden binaries |
+| `internal/sway` | window tree, focus, seat cursor click, new-window lookup |
+| `internal/keys` | chord parsing, wtype/xdotool argv |
+| `internal/state` | `$XDG_RUNTIME_DIR/screen-pilot/target.json` |
+| `internal/actlog` | action log, token masking, rotation |
+| `internal/pilot` | the tools: focus, guards, coordinates, logging |
+| `internal/server` | MCP stdio wiring (official Go SDK) |
+
+Tests: `make test` (fakes, `-race`), `make test-integration` (a throwaway nested sway window drives real GTK and
+Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, golangci-lint, uinput grep).
+
+## Findings that shaped it
+
+- Unix socket paths max 108 bytes → the test sway lives directly under `$XDG_RUNTIME_DIR`.
+- A headless sway seat has no pointer (`seat cursor` does nothing); a real or nested seat does → no virtual-pointer code.
+- `wtype` garbles text in Xwayland → `xdotool` there. A fresh input device drops the first key → `wtype -s 80`,
+  and xdotool starts with a Shift press.
+- `grim` waits for a frame: an idle nested output or a hidden nested window never produces one → capture by
+  geometry, map a grim timeout to `E_NOT_RENDERING`, keep the test window floating and sticky.
+- Window borders change sizes → never assume sizes; read rects from the tree and the scale from the PNG.
+
+## Next (only if needed)
+
+scroll and drag · `find_text` (tesseract) · `wait_for_change` · a nested-sway mode for unattended work · a bot loop for real-time games.

@@ -12,5 +12,5 @@
 - Never uinput: no `ydotool`, `/dev/uinput` or `/dev/input/*`.
 - No shell: every command goes through `internal/run` as an argv with an explicit env and a timeout.
 - Nothing unlogged: every tool call is written to the action log before it returns; if the log fails, nothing runs.
-- `attach` and `resume` are human-only CLI commands; no tool may attach, resume or un-pause.
-- Specs live in `docs/`; update them with the code.
+- `launch`, `attach` and `detach` are human-only CLI commands; no tool may attach or start apps.
+- `DESIGN.md` is the spec; update it with the code.
