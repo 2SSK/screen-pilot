@@ -14,10 +14,10 @@ import (
 // Instructions are sent to the client once.
 const Instructions = `You operate ONE window on the user's sway desktop that the user attached with ` +
 	"`screen-pilot attach`" + ` (plus its own dialogs). You see only that window.
-Loop: screenshot -> decide -> one action -> read the returned screenshot. Coordinates are pixels of the latest
-screenshot. The user shares this mouse and keyboard: keep actions few and purposeful.
-Never type passwords, tokens or payment data: call handover. On E_NO_TARGET or E_TARGET_GONE ask the user to run
-` + "`screen-pilot attach`" + `. On E_PAUSED stop and tell the user; do not retry in a loop.`
+Every action focuses that app first. Loop: screenshot -> decide -> one action -> read the returned screenshot.
+Coordinates are pixels of the latest screenshot. The user shares this mouse and keyboard: keep actions few.
+Never type or paste passwords, tokens or payment data: ask the user in chat to do that step, then continue.
+On E_NO_TARGET or E_TARGET_GONE ask the user to run ` + "`screen-pilot attach`" + ` (they may have detached on purpose).`
 
 func reply(r pilot.Reply, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
@@ -59,28 +59,18 @@ type KeyIn struct {
 	Chord string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, ctrl+s, alt+f4, ctrl+shift+t"`
 }
 
-// HandoverIn is the handover tool input.
-type HandoverIn struct {
-	Reason string `json:"reason" jsonschema:"what the user must do, e.g. 'log in to the bank'"`
-}
-
 // New builds the MCP server.
 func New(p *pilot.Pilot, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "screen-pilot", Version: version},
 		&mcp.ServerOptions{Instructions: Instructions})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot",
-		Description: "Capture the attached window (or its focused dialog). Returns the image, its size and the window."},
+		Description: "Focus the attached app and capture its window (or its open dialog). Returns the image, its size and the window."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.CallToolResult, any, error) {
 			return reply(p.Screenshot(ctx))
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "focus_target",
-		Description: "Bring the attached window to the front and give it keyboard focus. Returns a screenshot."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.CallToolResult, any, error) {
-			return reply(p.FocusTarget(ctx))
-		})
 	mcp.AddTool(s, &mcp.Tool{Name: "click",
-		Description: "Click at (x, y) in pixels of the LATEST screenshot. Needs the attached app focused. Returns a new screenshot."},
+		Description: "Click at (x, y) in pixels of the LATEST screenshot of the attached app. Returns a new screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ClickIn) (*mcp.CallToolResult, any, error) {
 			if in.Button == "" {
 				in.Button = "left"
@@ -91,20 +81,14 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			return reply(p.Click(ctx, in.X, in.Y, in.Button, in.Count))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "type",
-		Description: "Type text into the attached app's focused field. Refused on login/password/payment screens: call handover."},
+		Description: "Type text into the attached app's focused field. Refused on login/password/payment screens: ask the user instead."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in TypeIn) (*mcp.CallToolResult, any, error) {
 			return reply(p.Type(ctx, in.Text, in.NotSecret))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "key",
-		Description: "Press a key or chord in the attached app. Returns a screenshot."},
+		Description: "Press a key or chord in the attached app. Paste chords are refused on login screens. Returns a screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
 			return reply(p.Key(ctx, in.Chord))
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "handover",
-		Description: "Pause and ask the user to do a step themselves (logins, passwords, 2FA, payments, CAPTCHAs, anything " +
-			"risky). Waits until the user runs `screen-pilot resume` (up to 10 min). Returns resumed or still_paused."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in HandoverIn) (*mcp.CallToolResult, any, error) {
-			return reply(p.Handover(ctx, in.Reason))
 		})
 	return s
 }

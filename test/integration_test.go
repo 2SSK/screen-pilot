@@ -126,11 +126,11 @@ func TestLaunchAttaches(t *testing.T) {
 func TestDriveRealApps(t *testing.T) {
 	c := nested(t)
 	ctx := context.Background()
-	lg, err := actlog.Open(filepath.Join(t.TempDir(), "log"), 20, 1<<30)
+	lg, err := actlog.Open(filepath.Join(t.TempDir(), "actions.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &pilot.Pilot{Sway: c, R: c.R, Log: lg, MaxEdge: 1280, Settle: 150 * time.Millisecond, HandoverTimeout: time.Second}
+	p := &pilot.Pilot{Sway: c, R: c.R, Log: lg, MaxEdge: 1280, Settle: 150 * time.Millisecond}
 
 	for _, app := range []string{"gtk", "tk"} {
 		t.Run(app, func(t *testing.T) {

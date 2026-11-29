@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 missing=()
-for b in swaymsg grim slurp wtype xdotool swaynag; do command -v "$b" >/dev/null || missing+=("$b"); done
+for b in swaymsg grim slurp wtype xdotool; do command -v "$b" >/dev/null || missing+=("$b"); done
 if ((${#missing[@]})); then
   echo "missing dependencies: ${missing[*]}  (Arch: sudo pacman -S sway grim slurp wtype xdotool)" >&2
   exit 1
@@ -17,9 +17,9 @@ cat <<MSG
 Optional, run yourself:
   1. Register with Claude Code:
        claude mcp add screen-pilot -- $dest/screen-pilot serve
-  2. Pause key in your sway config (~/.config/sway/config), then reload sway:
-       bindsym \$mod+Shift+p exec $dest/screen-pilot pause
+  2. Kill-switch key in your sway config (~/.config/sway/config), then reload sway:
+       bindsym \$mod+Shift+p exec $dest/screen-pilot detach
 
-Use:  screen-pilot attach   (click the window the agent may use)
-      screen-pilot pause | resume | detach | status | log
+Use:  screen-pilot launch -- CMD   or   screen-pilot attach   (click the window)
+      screen-pilot detach | status
 MSG

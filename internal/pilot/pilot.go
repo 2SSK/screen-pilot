@@ -1,4 +1,4 @@
-// Package pilot is the tool logic: every action is checked against the attached window, executed, and logged.
+// Package pilot is the tool logic: every action targets the attached app only, and is logged.
 package pilot
 
 import (
@@ -27,19 +27,16 @@ type Code string
 
 // Error codes.
 const (
-	ENoTarget     Code = "E_NO_TARGET"         // ask the user to run `screen-pilot attach`
-	ETargetGone   Code = "E_TARGET_GONE"       // the attached window closed; ask the user to re-attach
-	ENotFocused   Code = "E_NOT_FOCUSED"       // call focus_target, or ask the user
-	ENotVisible   Code = "E_NOT_VISIBLE"       // the window is on a hidden workspace or tab
-	EStale        Code = "E_STALE_SCREENSHOT"  // take a new screenshot first
-	EPaused       Code = "E_PAUSED"            // wait for the user; do not retry in a loop
-	EHandover     Code = "E_HANDOVER_REQUIRED" // call handover
-	EBadArgument  Code = "E_BAD_ARGUMENT"      // fix the input
-	EOccluded     Code = "E_OCCLUDED"          // another app's window covers the point
-	EDependency   Code = "E_DEPENDENCY"        // a binary is missing
-	ELog          Code = "E_LOG"               // the action log is unwritable; nothing may run
-	ENotRendering Code = "E_NOT_RENDERING"     // the screen produced no frame (display off or locked?)
-	EInternal     Code = "E_INTERNAL"          // unexpected failure
+	ENoTarget     Code = "E_NO_TARGET"        // ask the user to run `screen-pilot attach`
+	ETargetGone   Code = "E_TARGET_GONE"      // the attached window closed; ask the user to re-attach
+	EStale        Code = "E_STALE_SCREENSHOT" // take a new screenshot first
+	ESecret       Code = "E_SECRET"           // login/secret screen: ask the user to do this step
+	EBadArgument  Code = "E_BAD_ARGUMENT"     // fix the input
+	EOccluded     Code = "E_OCCLUDED"         // another app's window covers the point
+	ENotRendering Code = "E_NOT_RENDERING"    // the screen produced no frame (display off or locked?)
+	EDependency   Code = "E_DEPENDENCY"       // a binary is missing
+	ELog          Code = "E_LOG"              // the action log is unwritable; nothing may run
+	EInternal     Code = "E_INTERNAL"         // unexpected failure
 )
 
 // Error is returned to the agent as text.
@@ -52,11 +49,11 @@ func (e *Error) Error() string { return string(e.Code) + ": " + e.Msg }
 
 func fail(c Code, format string, a ...any) *Error { return &Error{c, fmt.Sprintf(format, a...)} }
 
+// LoginRE matches window titles where typing or pasting must be done by the human.
+var LoginRE = regexp.MustCompile(`(?i)log ?in|sign ?in|password|passcode|passphrase|2fa|otp|verification code|one.time code|payment|card number`)
+
 // PasteRE matches chords that paste the clipboard, which may hold a secret.
 var PasteRE = regexp.MustCompile(`(?i)^(ctrl\+(shift\+)?v|shift\+insert)$`)
-
-// LoginRE matches window titles where typing must be done by the human.
-var LoginRE = regexp.MustCompile(`(?i)log ?in|sign ?in|password|passcode|passphrase|2fa|otp|verification code|one.time code|payment|card number`)
 
 // Reply is a tool result: JSON-able fields plus an optional PNG.
 type Reply struct {
@@ -73,14 +70,12 @@ type Shot struct {
 
 // Pilot holds the server-side state. Actions are serialized.
 type Pilot struct {
-	Sway            sway.Client
-	R               run.Runner
-	Log             *actlog.Log
-	LogErr          error
-	MaxEdge         int
-	Settle          time.Duration
-	HandoverTimeout time.Duration
-	StartNag        func(msg string) error // shows the handover bar; nil in tests
+	Sway    sway.Client
+	R       run.Runner
+	Log     *actlog.Log
+	LogErr  error
+	MaxEdge int
+	Settle  time.Duration
 
 	mu   sync.Mutex
 	last *Shot
@@ -99,13 +94,13 @@ func (p *Pilot) do(ctx context.Context, tool string, args map[string]any, fn fun
 		if !errors.As(err, &pe) {
 			pe = classify(err)
 		}
-		err = pe
-		rec.Outcome, rec.Error, rec.Result, rep = "refused", pe.Error(), nil, Reply{}
+		err, rep = pe, Reply{}
+		rec.Outcome, rec.Error, rec.Result = "refused", pe.Error(), nil
 		if pe.Code == EInternal || pe.Code == EDependency {
 			rec.Outcome = "error"
 		}
 	}
-	if werr := p.Log.Write(rec, rep.PNG); werr != nil {
+	if werr := p.Log.Write(rec); werr != nil {
 		return Reply{}, fail(ELog, "cannot write the action log: %v", werr)
 	}
 	slog.Info("tool", "tool", tool, "outcome", rec.Outcome, "error", rec.Error)
@@ -123,9 +118,10 @@ func classify(err error) *Error {
 	}
 }
 
-// scope resolves the attached target and the window to act on: the focused window if it belongs to the
-// attached app (dialogs, popups), else the target window itself.
-func (p *Pilot) scope(ctx context.Context) (state.Target, sway.Window, []sway.Window, error) {
+// focus resolves the attached app and makes sure it has focus, focusing the target window if needed.
+// It returns the window to act on: the focused window if it belongs to the attached app (its dialogs and
+// popups), else the target window itself, plus all windows for the occlusion check.
+func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Window, error) {
 	t, ok, err := state.LoadTarget()
 	if err != nil {
 		return t, sway.Window{}, nil, err
@@ -133,46 +129,33 @@ func (p *Pilot) scope(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 	if !ok {
 		return t, sway.Window{}, nil, fail(ENoTarget, "no window attached; ask the user to run `screen-pilot attach`")
 	}
-	ws, err := p.Sway.Windows(ctx)
-	if err != nil {
-		return t, sway.Window{}, nil, err
+	for attempt := 0; ; attempt++ {
+		ws, err := p.Sway.Windows(ctx)
+		if err != nil {
+			return t, sway.Window{}, nil, err
+		}
+		tw, ok := sway.ByID(ws, t.ID)
+		if !ok || tw.PID != t.PID {
+			return t, sway.Window{}, nil, fail(ETargetGone, "the attached window (%s) is gone; ask the user to re-attach", t.App)
+		}
+		if f, ok := sway.Focused(ws); ok && f.PID == t.PID && f.Visible {
+			return t, f, ws, nil
+		}
+		if attempt > 0 {
+			return t, sway.Window{}, nil, fail(EInternal, "could not focus the attached window")
+		}
+		if err := p.Sway.Focus(ctx, t.ID); err != nil {
+			return t, sway.Window{}, nil, err
+		}
 	}
-	tw, ok := sway.ByID(ws, t.ID)
-	if !ok || tw.PID != t.PID {
-		return t, sway.Window{}, nil, fail(ETargetGone, "the attached window (%s) is gone; ask the user to re-attach", t.App)
-	}
-	if f, ok := sway.Focused(ws); ok && f.PID == t.PID {
-		return t, f, ws, nil
-	}
-	return t, tw, ws, nil
-}
-
-func notPaused() error {
-	if reason, ok := state.Paused(); ok {
-		return fail(EPaused, "%s. Wait for the user to run `screen-pilot resume`; do not retry in a loop", reason)
-	}
-	return nil
-}
-
-func requireFocus(w sway.Window) error {
-	if !w.Visible {
-		return fail(ENotVisible, "the attached app is not visible (hidden workspace or tab); call focus_target")
-	}
-	if !w.Focused {
-		return fail(ENotFocused, "the attached app does not have focus; call focus_target or ask the user")
-	}
-	return nil
 }
 
 func brief(w sway.Window) map[string]any {
 	return map[string]any{"id": w.ID, "app": w.App, "title": w.Title, "kind": w.Shell,
-		"size": []int{w.Rect.Width, w.Rect.Height}, "focused": w.Focused}
+		"size": []int{w.Rect.Width, w.Rect.Height}}
 }
 
 func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
-	if !w.Visible {
-		return Reply{}, fail(ENotVisible, "the attached app is not visible (hidden workspace or tab); call focus_target")
-	}
 	outScale, err := p.Sway.MaxScale(ctx)
 	if err != nil {
 		return Reply{}, err
@@ -181,7 +164,7 @@ func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
 	geom := fmt.Sprintf("%d,%d %dx%d", w.Rect.X, w.Rect.Y, w.Rect.Width, w.Rect.Height)
 	res, err := p.R.Run(ctx, []string{"grim", "-g", geom, "-s", fmt.Sprintf("%.4f", scale), "-t", "png", "-"}, 4*time.Second)
 	if errors.Is(err, run.ErrTimeout) {
-		return Reply{}, fail(ENotRendering, "the screen produced no frame in 4 s (display off, locked, or window hidden); ask the user")
+		return Reply{}, fail(ENotRendering, "the screen produced no frame in 4 s (display off or locked?); ask the user")
 	}
 	if err != nil {
 		return Reply{}, err
@@ -193,27 +176,21 @@ func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
 	if err != nil {
 		return Reply{}, fail(EInternal, "screenshot is not an image: %v", err)
 	}
-	scale = float64(cfg.Width) / float64(w.Rect.Width) // exact, after grim rounding
-	p.last = &Shot{WinID: w.ID, Rect: w.Rect, Scale: scale}
+	p.last = &Shot{WinID: w.ID, Rect: w.Rect, Scale: float64(cfg.Width) / float64(w.Rect.Width)}
 	return Reply{Result: map[string]any{"window": brief(w), "image": map[string]any{"width": cfg.Width, "height": cfg.Height}},
 		PNG: res.Stdout}, nil
 }
 
-// after waits for the UI to settle and returns a fresh view, or reports that focus left the attached app.
+// after waits for the UI to settle and returns a fresh view of the attached app.
 func (p *Pilot) after(ctx context.Context, result map[string]any) (Reply, error) {
 	select {
 	case <-ctx.Done():
 		return Reply{}, ctx.Err()
 	case <-time.After(p.Settle):
 	}
-	_, w, _, err := p.scope(ctx)
+	_, w, _, err := p.focus(ctx)
 	if err != nil {
 		return Reply{}, err
-	}
-	if !w.Focused {
-		result["note"] = "focus left the attached app; call focus_target before the next action"
-		result["window"] = brief(w)
-		return Reply{Result: result}, nil
 	}
 	rep, err := p.capture(ctx, w)
 	if err != nil {
@@ -229,10 +206,7 @@ func (p *Pilot) after(ctx context.Context, result map[string]any) (Reply, error)
 // Screenshot shows the attached app's current window.
 func (p *Pilot) Screenshot(ctx context.Context) (Reply, error) {
 	return p.do(ctx, "screenshot", nil, func(ctx context.Context) (Reply, error) {
-		if err := notPaused(); err != nil {
-			return Reply{}, err
-		}
-		_, w, _, err := p.scope(ctx)
+		_, w, _, err := p.focus(ctx)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -240,38 +214,15 @@ func (p *Pilot) Screenshot(ctx context.Context) (Reply, error) {
 	})
 }
 
-// FocusTarget brings the attached window to the front.
-func (p *Pilot) FocusTarget(ctx context.Context) (Reply, error) {
-	return p.do(ctx, "focus_target", nil, func(ctx context.Context) (Reply, error) {
-		if err := notPaused(); err != nil {
-			return Reply{}, err
-		}
-		t, _, _, err := p.scope(ctx)
-		if err != nil {
-			return Reply{}, err
-		}
-		if err := p.Sway.Focus(ctx, t.ID); err != nil {
-			return Reply{}, err
-		}
-		return p.after(ctx, map[string]any{"focused": true})
-	})
-}
-
 // Click clicks at (x, y) in pixels of the latest screenshot.
 func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count int) (Reply, error) {
 	args := map[string]any{"x": x, "y": y, "button": button, "count": count}
 	return p.do(ctx, "click", args, func(ctx context.Context) (Reply, error) {
-		if err := notPaused(); err != nil {
-			return Reply{}, err
-		}
 		if _, ok := sway.Button[button]; !ok || count < 1 || count > 3 {
 			return Reply{}, fail(EBadArgument, "button must be left|right|middle and count 1..3")
 		}
-		t, w, ws, err := p.scope(ctx)
+		t, w, ws, err := p.focus(ctx)
 		if err != nil {
-			return Reply{}, err
-		}
-		if err := requireFocus(w); err != nil {
 			return Reply{}, err
 		}
 		if p.last == nil || p.last.WinID != w.ID || p.last.Rect != w.Rect {
@@ -298,20 +249,14 @@ func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count in
 	})
 }
 
-func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, error), loginGuard bool, notSecret bool, result map[string]any) (Reply, error) {
-	if err := notPaused(); err != nil {
-		return Reply{}, err
-	}
-	_, w, _, err := p.scope(ctx)
+func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, error), secretGuard bool, result map[string]any) (Reply, error) {
+	_, w, _, err := p.focus(ctx)
 	if err != nil {
 		return Reply{}, err
 	}
-	if err := requireFocus(w); err != nil {
-		return Reply{}, err
-	}
-	if loginGuard && !notSecret && LoginRE.MatchString(w.Title) {
-		return Reply{}, fail(EHandover, "the window looks like a login or secret screen (%q); call handover. Only "+
-			"for visible, non-secret fields such as a username, retry with not_secret=true", w.Title)
+	if secretGuard && LoginRE.MatchString(w.Title) {
+		return Reply{}, fail(ESecret, "the window looks like a login or secret screen (%q); ask the user to do this step, "+
+			"or retry with not_secret=true only for a visible non-secret field such as a username", w.Title)
 	}
 	a, err := argv(w)
 	if err != nil {
@@ -327,16 +272,16 @@ func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, 
 	return p.after(ctx, result)
 }
 
-// Type types text into the focused window of the attached app.
+// Type types text into the attached app's focused field.
 func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, error) {
 	args := map[string]any{"text": actlog.Mask(text), "not_secret": notSecret}
 	return p.do(ctx, "type", args, func(ctx context.Context) (Reply, error) {
 		return p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.TextArgv(text, w.XWayland()) },
-			true, notSecret, map[string]any{"typed_chars": len([]rune(text))})
+			!notSecret, map[string]any{"typed_chars": len([]rune(text))})
 	})
 }
 
-// Key presses a key chord in the focused window of the attached app.
+// Key presses a key chord in the attached app. Paste chords count as typing a secret.
 func (p *Pilot) Key(ctx context.Context, chord string) (Reply, error) {
 	return p.do(ctx, "key", map[string]any{"chord": chord}, func(ctx context.Context) (Reply, error) {
 		return p.keyboard(ctx, func(w sway.Window) ([]string, error) {
@@ -345,42 +290,6 @@ func (p *Pilot) Key(ctx context.Context, chord string) (Reply, error) {
 				return nil, err
 			}
 			return keys.ChordArgv(c, w.XWayland()), nil
-		}, PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")), false, map[string]any{"key": chord})
-	})
-}
-
-// Handover pauses and waits for the user to finish a step themselves.
-func (p *Pilot) Handover(ctx context.Context, reason string) (Reply, error) {
-	return p.do(ctx, "handover", map[string]any{"reason": reason}, func(ctx context.Context) (Reply, error) {
-		if _, already := state.Paused(); !already {
-			if err := state.Pause("handover: " + reason); err != nil {
-				return Reply{}, err
-			}
-		}
-		if p.StartNag != nil {
-			if err := p.StartNag("screen-pilot paused: " + reason + ". Do it yourself, then run: screen-pilot resume"); err != nil {
-				slog.Warn("handover bar", "err", err)
-			}
-		}
-		deadline := time.Now().Add(p.HandoverTimeout)
-		for {
-			if _, paused := state.Paused(); !paused {
-				break
-			}
-			if time.Now().After(deadline) {
-				return Reply{Result: map[string]any{"status": "still_paused"}}, nil
-			}
-			select {
-			case <-ctx.Done():
-				return Reply{}, ctx.Err()
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
-		rep, err := p.after(ctx, map[string]any{"status": "resumed"})
-		var pe *Error
-		if errors.As(err, &pe) && (pe.Code == ENoTarget || pe.Code == ETargetGone) {
-			return Reply{Result: map[string]any{"status": "resumed", "note": pe.Msg}}, nil
-		}
-		return rep, err
+		}, PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")), map[string]any{"key": chord})
 	})
 }

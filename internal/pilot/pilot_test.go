@@ -33,9 +33,10 @@ const tree = `{"type":"root","nodes":[{"type":"output","nodes":[{"type":"workspa
   "visible":true,"rect":{"x":500,"y":300,"width":200,"height":200},"nodes":[]}]}]}]}`
 
 type fake struct {
-	tree  string
-	calls [][]string
-	fail  map[string]error
+	tree    string
+	focused string // tree after a `focus` command (the target gains focus)
+	calls   [][]string
+	fail    map[string]error
 }
 
 func pngOf(w, h int) []byte {
@@ -51,6 +52,9 @@ func (f *fake) Run(_ context.Context, argv []string, _ time.Duration) (run.Resul
 	}
 	joined := strings.Join(argv, " ")
 	switch {
+	case strings.HasSuffix(joined, "] focus"):
+		f.tree = f.focused
+		return run.Result{}, nil
 	case strings.Contains(joined, "get_tree"):
 		return run.Result{Stdout: []byte(f.tree)}, nil
 	case strings.Contains(joined, "get_seats"):
@@ -92,15 +96,16 @@ func setup(t *testing.T, focus7, focus9 bool, title9 string) (*Pilot, *fake) {
 	t.Helper()
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	tr := strings.NewReplacer("FOCUS7", boolStr(focus7), "FOCUS9", boolStr(focus9), "TITLE9", title9).Replace(tree)
-	f := &fake{tree: tr, fail: map[string]error{}}
-	lg, err := actlog.Open(filepath.Join(t.TempDir(), "log"), 20, 1<<30)
+	focusedTree := strings.NewReplacer("FOCUS7", "true", "FOCUS9", "false", "TITLE9", title9).Replace(tree)
+	f := &fake{tree: tr, focused: focusedTree, fail: map[string]error{}}
+	lg, err := actlog.Open(filepath.Join(t.TempDir(), "actions.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := state.SaveTarget(state.Target{ID: 7, PID: 100, App: "firefox"}); err != nil {
 		t.Fatal(err)
 	}
-	return &Pilot{Sway: sway.Client{R: f, Sock: "/x/sock"}, R: f, Log: lg, MaxEdge: 1280, HandoverTimeout: time.Second}, f
+	return &Pilot{Sway: sway.Client{R: f, Sock: "/x/sock"}, R: f, Log: lg, MaxEdge: 1280}, f
 }
 
 func boolStr(b bool) string {
@@ -183,7 +188,6 @@ func TestClickGuards(t *testing.T) {
 		{"covered by other app", true, 450, 300, "left", 1, EOccluded}, // layout (550,350) inside window 11
 		{"bad button", true, 10, 10, "back", 1, EBadArgument},
 		{"bad count", true, 10, 10, "left", 5, EBadArgument},
-		{"not focused", false, 10, 10, "left", 1, ENotFocused},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,29 +209,11 @@ func TestTypeChoosesBackendAndGuardsLogins(t *testing.T) {
 		t.Fatalf("no wtype call: %v", f.calls)
 	}
 	p2, _ := setup(t, false, true, "Sign in to your account")
-	if _, err := p2.Type(context.Background(), "secret", false); code(err) != EHandover {
-		t.Fatalf("want EHandover, got %v", err)
+	if _, err := p2.Type(context.Background(), "secret", false); code(err) != ESecret {
+		t.Fatalf("want ESecret, got %v", err)
 	}
 	if _, err := p2.Type(context.Background(), "user@example.com", true); err != nil {
 		t.Fatalf("not_secret should pass: %v", err)
-	}
-}
-
-func TestPausedBlocksEverythingButHandover(t *testing.T) {
-	p, _ := setup(t, true, false, "Save")
-	if err := state.Pause("paused by the user"); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	for name, fn := range map[string]func() error{
-		"screenshot": func() error { _, err := p.Screenshot(ctx); return err },
-		"type":       func() error { _, err := p.Type(ctx, "x", false); return err },
-		"key":        func() error { _, err := p.Key(ctx, "enter"); return err },
-		"focus":      func() error { _, err := p.FocusTarget(ctx); return err },
-	} {
-		if err := fn(); code(err) != EPaused {
-			t.Errorf("%s: want EPaused, got %v", name, err)
-		}
 	}
 }
 
@@ -245,29 +231,12 @@ func TestTargetGoneAndMissing(t *testing.T) {
 	}
 }
 
-func TestHandoverResumesOrTimesOut(t *testing.T) {
-	p, _ := setup(t, true, false, "Save")
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		_, _ = state.Resume()
-	}()
-	rep, err := p.Handover(context.Background(), "log in")
-	if err != nil || rep.Result["status"] != "resumed" || rep.PNG == nil {
-		t.Fatalf("resume: %v %v", rep.Result, err)
-	}
-	p.HandoverTimeout = 0
-	rep, err = p.Handover(context.Background(), "2fa")
-	if err != nil || rep.Result["status"] != "still_paused" {
-		t.Fatalf("timeout: %v %v", rep.Result, err)
-	}
-}
-
 func TestEveryCallIsLoggedAndTokensMasked(t *testing.T) {
 	p, _ := setup(t, true, false, "Save")
 	ctx := context.Background()
 	_, _ = p.Type(ctx, "key ghp_abcdefghij1234567890XYZ", false)
 	_, _ = p.Key(ctx, "hyper+x") // refused: bad chord
-	data, err := os.ReadFile(filepath.Join(p.Log.Dir, "actions.jsonl"))
+	data, err := os.ReadFile(p.Log.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,8 +259,8 @@ func TestNoLogNoActions(t *testing.T) {
 
 func TestPasteIntoLoginNeedsHandover(t *testing.T) {
 	p, _ := setup(t, false, true, "Sign in")
-	if _, err := p.Key(context.Background(), "ctrl+v"); code(err) != EHandover {
-		t.Fatalf("want EHandover, got %v", err)
+	if _, err := p.Key(context.Background(), "ctrl+v"); code(err) != ESecret {
+		t.Fatalf("want ESecret, got %v", err)
 	}
 	if _, err := p.Key(context.Background(), "tab"); err != nil {
 		t.Fatalf("tab must be allowed: %v", err)
@@ -306,21 +275,20 @@ func TestScreenshotTimeoutMeansNotRendering(t *testing.T) {
 	}
 }
 
-func TestHandoverKeepsUserPauseAndSurvivesDetach(t *testing.T) {
-	p, _ := setup(t, true, false, "Save")
-	if err := state.Pause("paused by the user"); err != nil {
+func TestAutoFocusesTheTarget(t *testing.T) {
+	p, f := setup(t, false, false, "Save") // nothing of the attached app has focus
+	if _, err := p.Screenshot(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		if r, _ := state.Paused(); r != "paused by the user" {
-			panic("handover overwrote the user's pause reason: " + r)
-		}
-		_ = state.ClearTarget()
-		_, _ = state.Resume()
-	}()
-	rep, err := p.Handover(context.Background(), "log in")
-	if err != nil || rep.Result["status"] != "resumed" {
-		t.Fatalf("got %v %v", rep.Result, err)
+	if !slices.ContainsFunc(f.calls, func(c []string) bool { return c[len(c)-1] == "[con_id=7] focus" }) {
+		t.Fatalf("target was not focused: %v", f.calls)
+	}
+}
+
+func TestGivesUpIfFocusDoesNotStick(t *testing.T) {
+	p, f := setup(t, false, false, "Save")
+	f.focused = f.tree // focus command has no effect
+	if _, err := p.Screenshot(context.Background()); code(err) != EInternal {
+		t.Fatalf("want EInternal, got %v", err)
 	}
 }

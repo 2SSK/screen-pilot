@@ -1,10 +1,7 @@
 package actlog
 
 import (
-	"bytes"
 	"encoding/json"
-	"image"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,40 +21,38 @@ func TestMask(t *testing.T) {
 	}
 }
 
-func TestWriteAndPrune(t *testing.T) {
-	root := t.TempDir()
-	for _, n := range []string{"20200101-000000-1", "20200102-000000-1", "20200103-000000-1"} {
-		if err := os.Mkdir(filepath.Join(root, n), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	l, err := Open(root, 2, 1<<30)
+func TestWriteAndRotate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "actions.jsonl")
+	l, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b bytes.Buffer
-	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 4, 4)))
-	if err := l.Write(Record{Tool: "click", Outcome: "ok"}, b.Bytes()); err != nil {
+	if err := l.Write(Record{Tool: "click", Outcome: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Write(Record{Tool: "type", Outcome: "refused", Error: "E_PAUSED: x"}, nil); err != nil {
+	if err := l.Write(Record{Tool: "type", Outcome: "refused", Error: "E_SECRET: x"}); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := os.ReadDir(root)
-	if len(entries) != 2 || entries[0].Name() != "20200103-000000-1" {
-		t.Fatalf("prune kept %v", entries)
-	}
-	data, _ := os.ReadFile(filepath.Join(l.Dir, "actions.jsonl"))
+	data, _ := os.ReadFile(path)
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	var first Record
-	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first.Screenshot != "00001.jpg" || len(lines) != 2 {
+	var r Record
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &r) != nil || r.Tool != "type" || r.TS == "" {
 		t.Fatalf("records = %v", lines)
 	}
-	if _, err := os.Stat(filepath.Join(l.Dir, "00001.jpg")); err != nil {
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if err := os.Truncate(path, MaxBytes+1); err != nil {
 		t.Fatal(err)
 	}
-	if d, ok := Latest(root); !ok || d != l.Dir {
-		t.Fatalf("Latest = %s", d)
+	if err := l.Write(Record{Tool: "key", Outcome: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatal("not rotated")
+	}
+	if data, _ := os.ReadFile(path); strings.Count(string(data), "\n") != 1 {
+		t.Fatalf("new file = %q", data)
 	}
 }
 
@@ -66,7 +61,7 @@ func TestOpenUnwritable(t *testing.T) {
 	if err := os.Mkdir(ro, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(filepath.Join(ro, "sessions"), 20, 1<<30); err == nil {
+	if _, err := Open(filepath.Join(ro, "x", "actions.jsonl")); err == nil {
 		t.Fatal("expected an error")
 	}
 }

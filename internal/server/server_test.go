@@ -24,7 +24,7 @@ func (noop) Run(context.Context, []string, time.Duration) (run.Result, error) {
 
 func TestToolsOverMCP(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	lg, err := actlog.Open(filepath.Join(t.TempDir(), "log"), 20, 1<<30)
+	lg, err := actlog.Open(filepath.Join(t.TempDir(), "actions.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestToolsOverMCP(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	if want := []string{"click", "focus_target", "handover", "key", "screenshot", "type"}; !slices.Equal(names, want) {
+	if want := []string{"click", "key", "screenshot", "type"}; !slices.Equal(names, want) {
 		t.Fatalf("tools = %v", names)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "screenshot", Arguments: map[string]any{}})
