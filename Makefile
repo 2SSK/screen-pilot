@@ -26,7 +26,7 @@ cover:
 	go tool cover -func=all.cov | tail -1
 
 install: build
-	scripts/install.sh
+	scripts/install.sh $(BIN)
 
 clean:
 	rm -rf bin *.cov
