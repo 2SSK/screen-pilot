@@ -6,6 +6,7 @@ package keys
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,7 +26,18 @@ var mods = map[string]string{"ctrl": "ctrl", "control": "ctrl", "alt": "alt", "s
 var names = map[string]string{"enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape",
 	"tab": "Tab", "backspace": "BackSpace", "delete": "Delete", "del": "Delete", "insert": "Insert",
 	"space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home",
-	"end": "End", "pageup": "Page_Up", "pagedown": "Page_Down", "plus": "plus", "minus": "minus"}
+	"end": "End", "pageup": "Page_Up", "pagedown": "Page_Down", "pgup": "Page_Up", "pgdn": "Page_Down",
+	"arrowup": "Up", "arrowdown": "Down", "arrowleft": "Left", "arrowright": "Right", "plus": "plus", "minus": "minus"}
+
+// keyNames lists the accepted names for error messages.
+var keyNames = func() string {
+	ks := make([]string, 0, len(names))
+	for k := range names {
+		ks = append(ks, k)
+	}
+	slices.Sort(ks)
+	return strings.Join(ks, ", ")
+}()
 
 // Parse reads chords like "ctrl+shift+t", "enter", "alt+f4".
 func Parse(s string) (Chord, error) {
@@ -50,6 +62,9 @@ func Parse(s string) (Chord, error) {
 	}
 	key := parts[len(parts)-1]
 	low := strings.ToLower(key)
+	if len(low) > 1 { // page_down, Page-Down and pagedown are the same key
+		low = strings.NewReplacer("_", "", "-", "").Replace(low)
+	}
 	switch {
 	case names[low] != "":
 		c.Key = names[low]
@@ -58,7 +73,7 @@ func Parse(s string) (Chord, error) {
 	case utf8.RuneCountInString(key) == 1:
 		c.Key = key
 	default:
-		return Chord{}, fmt.Errorf("unknown key %q; use one character or a name like 'enter'", key)
+		return Chord{}, fmt.Errorf("unknown key %q; use one character, f1..f12 or one of: %s", key, keyNames)
 	}
 	return c, nil
 }

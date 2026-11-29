@@ -56,7 +56,7 @@ type TypeIn struct {
 
 // KeyIn is the key tool input.
 type KeyIn struct {
-	Chord  string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, ctrl+s, alt+f4, ctrl+shift+t"`
+	Chord  string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, pagedown, ctrl+s, alt+f4, ctrl+shift+t"`
 	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the key down this many ms (0..5000), e.g. to walk in a game"`
 }
 

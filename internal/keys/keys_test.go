@@ -19,6 +19,12 @@ func TestParse(t *testing.T) {
 		{"super+Return", []string{"super"}, "Return"},
 		{"ctrl+ctrl+a", []string{"ctrl"}, "a"},
 		{"é", nil, "é"},
+		{"page_down", nil, "Page_Down"},
+		{"Page_Up", nil, "Page_Up"},
+		{"page-down", nil, "Page_Down"},
+		{"pgdn", nil, "Page_Down"},
+		{"arrow_up", nil, "Up"},
+		{"ctrl+-", []string{"ctrl"}, "-"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
