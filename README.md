@@ -1,22 +1,70 @@
 # screen-pilot
 
-Let an AI agent (Claude Code, via MCP) operate **one window you choose** on your sway desktop. It sees only that
+Let an AI agent (Claude Code, OpenCode, Codex or any MCP client) operate **one window you choose** on your sway desktop. It sees only that
 app, focuses it before every action, and stops the moment you run `screen-pilot detach`.
 
-![Claude computes 12×34 in gnome-calculator through screen-pilot; the left pane is the live action log](docs/demo.gif)
+![Claude browses a portfolio site in Firefox through screen-pilot; the right pane is the live action log (2× speed)](docs/demo.gif)
 
 ```
 curl -fsSL https://raw.githubusercontent.com/2SSK/screen-pilot/main/scripts/install.sh | bash
 ```
 
-That installs the latest release to `~/.local/bin` (or build from source: `make install`). Then:
+That installs the latest release to `~/.local/bin` (or build from source: `make install`). Then connect your agent
+(below), hand it a window, and ask, e.g. "use screen-pilot to open sskbtw.xyz and summarize it":
 
 ```
-claude mcp add screen-pilot -- ~/.local/bin/screen-pilot serve
-screen-pilot launch -- gnome-calculator                         # or: screen-pilot attach (click a window)
+screen-pilot launch -- firefox            # start an app and attach it, or: screen-pilot attach (click a window)
 ```
 
-Then ask Claude, e.g. "use screen-pilot to compute 12×34". Kill switch: `screen-pilot detach`
+## Connect an agent
+
+screen-pilot is a standard MCP server over stdio: any MCP client runs `~/.local/bin/screen-pilot serve`. Start the
+agent from a terminal inside your sway session so the server inherits `SWAYSOCK` and `WAYLAND_DISPLAY`.
+
+| Agent | Setup |
+|---|---|
+| Claude Code | `claude mcp add screen-pilot -- ~/.local/bin/screen-pilot serve` |
+| OpenCode | `opencode mcp add screen-pilot -- ~/.local/bin/screen-pilot serve` |
+| Codex CLI | `codex mcp add screen-pilot -- ~/.local/bin/screen-pilot serve` |
+
+Or by hand in the agent's config file (use the absolute path; `~` is not expanded there):
+
+<details><summary>OpenCode — <code>~/.config/opencode/opencode.json</code></summary>
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "screen-pilot": { "type": "local", "command": ["/home/YOU/.local/bin/screen-pilot", "serve"] }
+    }
+  }
+}
+```
+</details>
+
+<details><summary>Codex CLI — <code>~/.codex/config.toml</code></summary>
+
+```toml
+[mcp_servers.screen-pilot]
+command = "/home/YOU/.local/bin/screen-pilot"
+args = ["serve"]
+```
+</details>
+
+<details><summary>Gemini CLI, Cursor, Claude Desktop and most other clients — their <code>mcpServers</code> JSON</summary>
+
+```json
+{ "mcpServers": { "screen-pilot": { "command": "/home/YOU/.local/bin/screen-pilot", "args": ["serve"] } } }
+```
+</details>
+
+## Use
+
+The agent gets four tools: `screenshot`, `click`, `type` and `key`. Each one focuses the attached window, acts, and
+returns a fresh screenshot, so the agent works in a look → act → look loop on that one window only.
+
+Kill switch: `screen-pilot detach`
 (bind it: `bindsym $mod+Shift+p exec screen-pilot detach`). Every action is logged to
 `~/.local/state/screen-pilot/actions.jsonl`.
 
