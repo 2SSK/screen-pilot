@@ -55,6 +55,27 @@ var LoginRE = regexp.MustCompile(`(?i)log ?in|sign ?in|password|passcode|passphr
 // PasteRE matches chords that paste the clipboard, which may hold a secret.
 var PasteRE = regexp.MustCompile(`(?i)^(ctrl\+(shift\+)?v|shift\+insert)$`)
 
+// TapMS is how long a key or button is held when the agent gives no hold_ms: long enough for a game polling
+// once per frame (~16 ms at 60 fps) to see it, short of key repeat (~500 ms).
+const TapMS = 60
+
+// MaxHoldMS caps how long a key or button may be held.
+const MaxHoldMS = 5000
+
+// holdMS validates an agent's hold_ms; 0 means a tap.
+func holdMS(ms int) (int, error) {
+	if ms < 0 || ms > MaxHoldMS {
+		return 0, fmt.Errorf("hold_ms must be 0..%d", MaxHoldMS)
+	}
+	if ms == 0 {
+		return TapMS, nil
+	}
+	return ms, nil
+}
+
+// focusTries is how many times focus is requested before giving up; Xwayland games can take a moment to accept it.
+const focusTries = 3
+
 // Reply is a tool result: JSON-able fields plus an optional PNG.
 type Reply struct {
 	Result map[string]any
@@ -141,11 +162,16 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 		if f, ok := sway.Focused(ws); ok && f.PID == t.PID && f.Visible {
 			return t, f, ws, nil
 		}
-		if attempt > 0 {
+		if attempt == focusTries {
 			return t, sway.Window{}, nil, fail(EInternal, "could not focus the attached window")
 		}
 		if err := p.Sway.Focus(ctx, t.ID); err != nil {
 			return t, sway.Window{}, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return t, sway.Window{}, nil, ctx.Err()
+		case <-time.After(time.Duration(attempt) * 50 * time.Millisecond): // 0, 50, 100 ms
 		}
 	}
 }
@@ -214,12 +240,16 @@ func (p *Pilot) Screenshot(ctx context.Context) (Reply, error) {
 	})
 }
 
-// Click clicks at (x, y) in pixels of the latest screenshot.
-func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count int) (Reply, error) {
-	args := map[string]any{"x": x, "y": y, "button": button, "count": count}
+// Click clicks at (x, y) in pixels of the latest screenshot, holding the button for hold ms (0: a tap).
+func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count, hold int) (Reply, error) {
+	args := map[string]any{"x": x, "y": y, "button": button, "count": count, "hold_ms": hold}
 	return p.do(ctx, "click", args, func(ctx context.Context) (Reply, error) {
 		if _, ok := sway.Button[button]; !ok || count < 1 || count > 3 {
 			return Reply{}, fail(EBadArgument, "button must be left|right|middle and count 1..3")
+		}
+		ms, err := holdMS(hold)
+		if err != nil {
+			return Reply{}, fail(EBadArgument, "%v", err)
 		}
 		t, w, ws, err := p.focus(ctx)
 		if err != nil {
@@ -242,7 +272,7 @@ func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count in
 		if err != nil {
 			return Reply{}, err
 		}
-		if err := p.Sway.Click(ctx, seat, lx, ly, button, count); err != nil {
+		if err := p.Sway.Click(ctx, seat, lx, ly, button, count, time.Duration(ms)*time.Millisecond); err != nil {
 			return Reply{}, err
 		}
 		return p.after(ctx, map[string]any{"clicked": []float64{x, y}})
@@ -281,19 +311,20 @@ func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, e
 	})
 }
 
-// Key presses a key chord in the attached app, optionally holding it for holdMS (e.g. to walk in a game).
+// Key presses a key chord in the attached app, holding it for hold ms (0: a tap; longer e.g. to walk in a game).
 // Paste chords count as typing a secret.
-func (p *Pilot) Key(ctx context.Context, chord string, holdMS int) (Reply, error) {
-	return p.do(ctx, "key", map[string]any{"chord": chord, "hold_ms": holdMS}, func(ctx context.Context) (Reply, error) {
+func (p *Pilot) Key(ctx context.Context, chord string, hold int) (Reply, error) {
+	return p.do(ctx, "key", map[string]any{"chord": chord, "hold_ms": hold}, func(ctx context.Context) (Reply, error) {
 		return p.keyboard(ctx, func(w sway.Window) ([]string, error) {
-			if holdMS < 0 || holdMS > keys.MaxHoldMS {
-				return nil, fmt.Errorf("hold_ms must be 0..%d", keys.MaxHoldMS)
+			ms, err := holdMS(hold)
+			if err != nil {
+				return nil, err
 			}
 			c, err := keys.Parse(chord)
 			if err != nil {
 				return nil, err
 			}
-			return keys.ChordArgv(c, w.XWayland(), holdMS), nil
+			return keys.ChordArgv(c, w.XWayland(), ms), nil
 		}, PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")), map[string]any{"key": chord})
 	})
 }

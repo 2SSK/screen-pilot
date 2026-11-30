@@ -204,8 +204,8 @@ func (c Client) MaxScale(ctx context.Context) (float64, error) {
 // Button names accepted by the seat cursor command.
 var Button = map[string]string{"left": "button1", "middle": "button2", "right": "button3"}
 
-// Click moves the seat cursor to (x, y) and clicks count times.
-func (c Client) Click(ctx context.Context, seat string, x, y int, button string, count int) error {
+// Click moves the seat cursor to (x, y) and clicks count times, holding the button down for hold each time.
+func (c Client) Click(ctx context.Context, seat string, x, y int, button string, count int, hold time.Duration) error {
 	b, ok := Button[button]
 	if !ok {
 		return fmt.Errorf("unknown button %q", button)
@@ -218,8 +218,9 @@ func (c Client) Click(ctx context.Context, seat string, x, y int, button string,
 		if _, err := c.msg(ctx, "seat", seat, "cursor", "press", b); err != nil {
 			return err
 		}
-		_, err := c.msg(ctx, "seat", seat, "cursor", "release", b) // always release after a press
-		if err != nil {
+		time.Sleep(hold) // games poll once per frame and miss a press released within it
+		// always release after a press, even if ctx was cancelled meanwhile
+		if _, err := c.msg(context.WithoutCancel(ctx), "seat", seat, "cursor", "release", b); err != nil {
 			return err
 		}
 		if i+1 < count {

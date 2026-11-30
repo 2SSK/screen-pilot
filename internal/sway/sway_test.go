@@ -2,6 +2,7 @@ package sway
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,7 +69,19 @@ func TestClientCommands(t *testing.T) {
 	if err := c.Focus(ctx, 42); err != nil || f.calls[len(f.calls)-1][4] != "[con_id=42] focus" {
 		t.Fatalf("focus argv %v %v", f.calls, err)
 	}
-	if err := c.Click(ctx, "seat0", 5, 6, "back", 1); err == nil {
+	start := time.Now()
+	if err := c.Click(ctx, "seat0", 5, 6, "left", 2, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond {
+		t.Fatalf("two 50 ms clicks took only %v", d)
+	}
+	n := len(f.calls)
+	if got := []string{f.calls[n-4][7], f.calls[n-3][7], f.calls[n-2][7], f.calls[n-1][7]}; !slices.Equal(got,
+		[]string{"press", "release", "press", "release"}) {
+		t.Fatalf("press/release order %v", f.calls[n-4:])
+	}
+	if err := c.Click(ctx, "seat0", 5, 6, "back", 1, 0); err == nil {
 		t.Fatal("unknown button must fail")
 	}
 	f.code = 2

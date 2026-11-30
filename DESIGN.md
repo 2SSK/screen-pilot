@@ -16,11 +16,11 @@ you:    screen-pilot detach  (kill switch, bind it to a key)
 | Tool | Does |
 |---|---|
 | `screenshot` | focus the app, capture its focused window (`grim -g <rect>`), long edge ≤ 1280 px |
-| `click x y [button] [count]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release` |
+| `click x y [button] [count] [hold_ms]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release`, button held 60 ms (or `hold_ms` ≤ 5000) |
 | `type text [not_secret]` | `wtype` (Wayland) or `xdotool` (Xwayland); ≤ 2000 chars |
-| `key chord [hold_ms]` | e.g. `ctrl+s`, `enter`, `alt+f4`, `page_down` (`_`/`-` in names are ignored); `hold_ms` (≤ 5000) holds it down, e.g. to walk in a game |
+| `key chord [hold_ms]` | e.g. `ctrl+s`, `enter`, `alt+f4`, `page_down` (`_`/`-` in names are ignored); `w+d` holds several keys together; held 60 ms, or `hold_ms` (≤ 5000), e.g. to walk in a game |
 
-Every action focuses the attached app first, then returns a fresh screenshot.
+Every action focuses the attached app first (up to 3 tries, 0/50/100 ms apart), then returns a fresh screenshot.
 
 ## Safety
 
@@ -62,6 +62,8 @@ Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, g
   and xdotool starts with a Shift press.
 - `grim` waits for a frame: an idle nested output or a hidden nested window never produces one → capture by
   geometry, map a grim timeout to `E_NOT_RENDERING`, keep the test window floating and sticky.
+- Games (Stardew Valley via Xwayland) poll input once per frame and drop a press released in the same frame
+  → every key tap and click is held 60 ms; an Xwayland game can also take a moment to accept focus → focus is retried.
 - Window borders change sizes → never assume sizes; read rects from the tree and the scale from the PNG.
 
 ## Next (only if needed)

@@ -14,10 +14,10 @@ import (
 // MaxText is the longest text accepted in one call.
 const MaxText = 2000
 
-// Chord is a set of modifiers and one X keysym.
+// Chord is a set of modifiers and one or more X keysyms, all held down together.
 type Chord struct {
 	Mods []string // ctrl, alt, shift, super
-	Key  string
+	Keys []string
 }
 
 var mods = map[string]string{"ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
@@ -39,43 +39,49 @@ var keyNames = func() string {
 	return strings.Join(ks, ", ")
 }()
 
-// Parse reads chords like "ctrl+shift+t", "enter", "alt+f4".
+// Parse reads chords like "ctrl+shift+t", "enter", "alt+f4", or "w+d" (several keys held together).
 func Parse(s string) (Chord, error) {
 	parts := strings.Split(s, "+")
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 		if parts[i] == "" {
-			return Chord{}, fmt.Errorf("bad key chord %q; use e.g. 'ctrl+s', 'enter', 'alt+f4'", s)
+			return Chord{}, fmt.Errorf("bad key chord %q; use e.g. 'ctrl+s', 'enter', 'alt+f4', 'w+d'", s)
 		}
 	}
 	var c Chord
-	seen := map[string]bool{}
-	for _, m := range parts[:len(parts)-1] {
-		v, ok := mods[strings.ToLower(m)]
-		if !ok {
-			return Chord{}, fmt.Errorf("unknown modifier %q in %q", m, s)
+	for i, p := range parts {
+		if m, ok := mods[strings.ToLower(p)]; ok && i < len(parts)-1 {
+			if !slices.Contains(c.Mods, m) {
+				c.Mods = append(c.Mods, m)
+			}
+			continue
 		}
-		if !seen[v] {
-			seen[v] = true
-			c.Mods = append(c.Mods, v)
+		k, err := key(p)
+		if err != nil {
+			return Chord{}, fmt.Errorf("%w in %q", err, s)
+		}
+		if !slices.Contains(c.Keys, k) {
+			c.Keys = append(c.Keys, k)
 		}
 	}
-	key := parts[len(parts)-1]
-	low := strings.ToLower(key)
+	return c, nil
+}
+
+// key maps one key name to its X keysym.
+func key(k string) (string, error) {
+	low := strings.ToLower(k)
 	if len(low) > 1 { // page_down, Page-Down and pagedown are the same key
 		low = strings.NewReplacer("_", "", "-", "").Replace(low)
 	}
 	switch {
 	case names[low] != "":
-		c.Key = names[low]
+		return names[low], nil
 	case len(low) >= 2 && low[0] == 'f' && isFKey(low[1:]):
-		c.Key = "F" + low[1:]
-	case utf8.RuneCountInString(key) == 1:
-		c.Key = key
-	default:
-		return Chord{}, fmt.Errorf("unknown key %q; use one character, f1..f12 or one of: %s", key, keyNames)
+		return "F" + low[1:], nil
+	case utf8.RuneCountInString(k) == 1:
+		return k, nil
 	}
-	return c, nil
+	return "", fmt.Errorf("unknown key %q; use one character, f1..f12 or one of: %s", k, keyNames)
 }
 
 func isFKey(n string) bool {
@@ -97,23 +103,18 @@ func TextArgv(text string, xwayland bool) ([]string, error) {
 		return nil, fmt.Errorf("text is not valid UTF-8")
 	}
 	if xwayland {
-		return append(append([]string{}, xprime...), "type", "--delay", "12", "--", text), nil
+		return append(slices.Clone(xprime), "type", "--delay", "12", "--", text), nil
 	}
 	return []string{"wtype", "-s", "80", "--", text}, nil
 }
 
-// MaxHoldMS caps how long a key may be held.
-const MaxHoldMS = 5000
-
-// ChordArgv presses a chord in the focused window; holdMS > 0 holds it down that long (walking in games).
+// ChordArgv holds a chord down for holdMS (> 0) in the focused window, then releases it. Even a tap is held:
+// games poll input once per frame and miss a press released within the same frame.
 func ChordArgv(c Chord, xwayland bool, holdMS int) []string {
-	combo := strings.Join(append(append([]string{}, c.Mods...), c.Key), "+")
-	secs := fmt.Sprintf("%.3f", float64(holdMS)/1000)
 	if xwayland {
-		if holdMS > 0 {
-			return append(append([]string{}, xprime...), "keydown", combo, "sleep", secs, "keyup", combo)
-		}
-		return append(append([]string{}, xprime...), "key", "--", combo)
+		combo := strings.Join(append(slices.Clone(c.Mods), c.Keys...), "+")
+		secs := fmt.Sprintf("%.3f", float64(holdMS)/1000)
+		return append(slices.Clone(xprime), "keydown", combo, "sleep", secs, "keyup", combo)
 	}
 	argv := []string{"wtype", "-s", "80"}
 	wm := make([]string, len(c.Mods))
@@ -126,10 +127,12 @@ func ChordArgv(c Chord, xwayland bool, holdMS int) []string {
 	for _, m := range wm {
 		argv = append(argv, "-M", m)
 	}
-	if holdMS > 0 {
-		argv = append(argv, "-P", c.Key, "-s", fmt.Sprint(holdMS), "-p", c.Key)
-	} else {
-		argv = append(argv, "-k", c.Key)
+	for _, k := range c.Keys {
+		argv = append(argv, "-P", k)
+	}
+	argv = append(argv, "-s", fmt.Sprint(holdMS))
+	for i := len(c.Keys) - 1; i >= 0; i-- {
+		argv = append(argv, "-p", c.Keys[i])
 	}
 	for i := len(wm) - 1; i >= 0; i-- {
 		argv = append(argv, "-m", wm[i])

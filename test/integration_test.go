@@ -147,6 +147,11 @@ func TestDriveRealApps(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, logFile, "text hello é→ ok")
+			// Several keys in one chord are pressed together, in order.
+			if _, err := p.Key(ctx, "a+b", 0); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, logFile, "text hello é→ okab")
 			clear := "ctrl+a"
 			if app == "tk" {
 				clear = "shift+home"
@@ -167,7 +172,7 @@ func TestDriveRealApps(t *testing.T) {
 			// Right-click at image (400, 500): layout = window origin + (400, 500) / scale.
 			img := rep.Result["image"].(map[string]any)
 			scale := float64(img["width"].(int)) / float64(w.Rect.Width)
-			if _, err := p.Click(ctx, 400*scale, 500*scale, "right", 1); err != nil {
+			if _, err := p.Click(ctx, 400*scale, 500*scale, "right", 1, 0); err != nil {
 				t.Fatal(err)
 			}
 			f := strings.Fields(waitFor(t, logFile, "click 3")[len(waitFor(t, logFile, "click 3"))-1])

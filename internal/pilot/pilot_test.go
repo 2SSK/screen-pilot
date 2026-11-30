@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -35,6 +36,7 @@ const tree = `{"type":"root","nodes":[{"type":"output","nodes":[{"type":"workspa
 type fake struct {
 	tree    string
 	focused string // tree after a `focus` command (the target gains focus)
+	slow    int    // this many `focus` commands have no effect before one sticks
 	calls   [][]string
 	fail    map[string]error
 }
@@ -53,6 +55,10 @@ func (f *fake) Run(_ context.Context, argv []string, _ time.Duration) (run.Resul
 	joined := strings.Join(argv, " ")
 	switch {
 	case strings.HasSuffix(joined, "] focus"):
+		if f.slow > 0 {
+			f.slow--
+			return run.Result{}, nil
+		}
 		f.tree = f.focused
 		return run.Result{}, nil
 	case strings.Contains(joined, "get_tree"):
@@ -151,13 +157,13 @@ func TestDialogOfSameAppIsInScope(t *testing.T) {
 func TestClickMapsCoordinatesAndRequiresFreshScreenshot(t *testing.T) {
 	p, f := setup(t, true, false, "Save")
 	ctx := context.Background()
-	if _, err := p.Click(ctx, 10, 10, "left", 1); code(err) != EStale {
+	if _, err := p.Click(ctx, 10, 10, "left", 1, 0); code(err) != EStale {
 		t.Fatalf("want EStale, got %v", err)
 	}
 	if _, err := p.Screenshot(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Click(ctx, 40, 30, "right", 2); err != nil {
+	if _, err := p.Click(ctx, 40, 30, "right", 2, 0); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"swaymsg", "-s", "/x/sock", "-r", "seat", "seat0", "cursor", "set", "140", "80"}
@@ -182,18 +188,21 @@ func TestClickGuards(t *testing.T) {
 		x, y     float64
 		button   string
 		count    int
+		hold     int
 		wantCode Code
 	}{
-		{"outside window", true, 900, 10, "left", 1, EBadArgument},
-		{"covered by other app", true, 450, 300, "left", 1, EOccluded}, // layout (550,350) inside window 11
-		{"bad button", true, 10, 10, "back", 1, EBadArgument},
-		{"bad count", true, 10, 10, "left", 5, EBadArgument},
+		{"outside window", true, 900, 10, "left", 1, 0, EBadArgument},
+		{"covered by other app", true, 450, 300, "left", 1, 0, EOccluded}, // layout (550,350) inside window 11
+		{"bad button", true, 10, 10, "back", 1, 0, EBadArgument},
+		{"bad count", true, 10, 10, "left", 5, 0, EBadArgument},
+		{"negative hold", true, 10, 10, "left", 1, -1, EBadArgument},
+		{"hold too long", true, 10, 10, "left", 1, MaxHoldMS + 1, EBadArgument},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := setup(t, tc.focus7, false, "Save")
 			p.last = &Shot{WinID: 7, Rect: sway.Rect{X: 100, Y: 50, Width: 800, Height: 600}, Scale: 1}
-			if _, err := p.Click(context.Background(), tc.x, tc.y, tc.button, tc.count); code(err) != tc.wantCode {
+			if _, err := p.Click(context.Background(), tc.x, tc.y, tc.button, tc.count, tc.hold); code(err) != tc.wantCode {
 				t.Fatalf("want %s, got %v", tc.wantCode, err)
 			}
 		})
@@ -290,5 +299,49 @@ func TestGivesUpIfFocusDoesNotStick(t *testing.T) {
 	f.focused = f.tree // focus command has no effect
 	if _, err := p.Screenshot(context.Background()); code(err) != EInternal {
 		t.Fatalf("want EInternal, got %v", err)
+	}
+}
+
+func TestClickHoldsTheButtonSoGamesSeeIt(t *testing.T) {
+	p, _ := setup(t, true, false, "Save")
+	ctx := context.Background()
+	if _, err := p.Screenshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := p.Click(ctx, 40, 30, "left", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < TapMS*time.Millisecond {
+		t.Fatalf("default click held only %v", d)
+	}
+	start = time.Now()
+	if _, err := p.Click(ctx, 40, 30, "left", 1, 200); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Fatalf("hold_ms 200 held only %v", d)
+	}
+}
+
+func TestKeyTapIsHeldByDefault(t *testing.T) {
+	p, f := setup(t, true, false, "Save")
+	if _, err := p.Key(context.Background(), "e", 0); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-P", "e", "-s", fmt.Sprint(TapMS), "-p", "e"}
+	if !slices.ContainsFunc(f.calls, func(c []string) bool { return c[0] == "wtype" && slices.Equal(c[3:], want) }) {
+		t.Fatalf("tap not held for %d ms: %v", TapMS, f.calls)
+	}
+	if _, err := p.Key(context.Background(), "e", MaxHoldMS+1); code(err) != EBadArgument {
+		t.Fatalf("want EBadArgument, got %v", err)
+	}
+}
+
+func TestFocusRetriesWhenItIsSlowToStick(t *testing.T) {
+	p, f := setup(t, false, false, "Save")
+	f.slow = 1 // the first focus command is lost
+	if _, err := p.Screenshot(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -46,6 +46,7 @@ type ClickIn struct {
 	Y      float64 `json:"y" jsonschema:"y in pixels of the latest screenshot"`
 	Button string  `json:"button,omitempty" jsonschema:"left (default), right or middle"`
 	Count  int     `json:"count,omitempty" jsonschema:"1 (default), 2 for double click, 3 for triple"`
+	HoldMS int     `json:"hold_ms,omitempty" jsonschema:"hold the button down this many ms (0..5000); 0 = a 60 ms tap"`
 }
 
 // TypeIn is the type tool input.
@@ -56,8 +57,8 @@ type TypeIn struct {
 
 // KeyIn is the key tool input.
 type KeyIn struct {
-	Chord  string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, pagedown, ctrl+s, alt+f4, ctrl+shift+t"`
-	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the key down this many ms (0..5000), e.g. to walk in a game"`
+	Chord  string `json:"chord" jsonschema:"key or chord, e.g. enter, tab, pagedown, ctrl+s, alt+f4, ctrl+shift+t; w+d holds several keys together"`
+	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the keys down this many ms (0..5000), e.g. to walk in a game; 0 = a 60 ms tap"`
 }
 
 // New builds the MCP server.
@@ -71,7 +72,7 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			return reply(p.Screenshot(ctx))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "click",
-		Description: "Click at (x, y) in pixels of the LATEST screenshot of the attached app. Returns a new screenshot."},
+		Description: "Click at (x, y) in pixels of the LATEST screenshot of the attached app; hold_ms holds the button. Returns a new screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ClickIn) (*mcp.CallToolResult, any, error) {
 			if in.Button == "" {
 				in.Button = "left"
@@ -79,7 +80,7 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			if in.Count == 0 {
 				in.Count = 1
 			}
-			return reply(p.Click(ctx, in.X, in.Y, in.Button, in.Count))
+			return reply(p.Click(ctx, in.X, in.Y, in.Button, in.Count, in.HoldMS))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "type",
 		Description: "Type text into the attached app's focused field. Refused on login/password/payment screens: ask the user instead."},
@@ -87,7 +88,7 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			return reply(p.Type(ctx, in.Text, in.NotSecret))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "key",
-		Description: "Press a key or chord in the attached app; hold_ms holds it (walking in games). Paste chords are refused on login screens. Returns a screenshot."},
+		Description: "Press a key or chord in the attached app; hold_ms holds it (walking in games), w+d holds several keys at once. Paste chords are refused on login screens. Returns a screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
 			return reply(p.Key(ctx, in.Chord, in.HoldMS))
 		})
