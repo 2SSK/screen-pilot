@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,11 +39,40 @@ type fake struct {
 	slow    int    // this many `focus` commands have no effect before one sticks
 	calls   [][]string
 	fail    map[string]error
+	xgone   bool   // the sandboxed window no longer exists
+	xwin    string // the sandboxed window's size ("1600x900" fills the display)
+	xcalls  [][]string
 }
 
-func pngOf(w, h int) []byte {
+// xrun is the sandbox display's runner: it records into xcalls.
+type xrun struct{ f *fake }
+
+func (x xrun) Run(_ context.Context, argv []string, _ time.Duration) (run.Result, error) {
+	x.f.xcalls = append(x.f.xcalls, argv)
+	joined := strings.Join(argv, " ")
+	switch {
+	case strings.Contains(joined, "getwindowname"):
+		if x.f.xgone {
+			return run.Result{Code: 1, Stderr: []byte("X Error: BadWindow")}, nil
+		}
+		win := x.f.xwin
+		if win == "" {
+			win = "1600x900"
+		}
+		w, h, _ := strings.Cut(win, "x")
+		return run.Result{Stdout: []byte("Stardew Valley\nWINDOW=44040196\nX=0\nY=0\nWIDTH=" + w + "\nHEIGHT=" + h +
+			"\nSCREEN=0\n1600 900\n")}, nil
+	case argv[0] == "import":
+		var w, h int
+		_, _ = fmtSscanf(argv[slices.Index(argv, "-resize")+1], &w, &h)
+		return run.Result{Stdout: jpegOf(w, h)}, nil
+	}
+	return run.Result{}, nil
+}
+
+func jpegOf(w, h int) []byte {
 	var b bytes.Buffer
-	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, w, h)))
+	_ = jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, w, h)), nil)
 	return b.Bytes()
 }
 
@@ -71,7 +100,7 @@ func (f *fake) Run(_ context.Context, argv []string, _ time.Duration) (run.Resul
 		var w, h int
 		geom := strings.Fields(argv[2])[1]
 		_, _ = fmtSscanf(geom, &w, &h)
-		return run.Result{Stdout: pngOf(w, h)}, nil
+		return run.Result{Stdout: jpegOf(w, h)}, nil
 	}
 	return run.Result{}, nil
 }
@@ -111,7 +140,8 @@ func setup(t *testing.T, focus7, focus9 bool, title9 string) (*Pilot, *fake) {
 	if err := state.SaveTarget(state.Target{ID: 7, PID: 100, App: "firefox"}); err != nil {
 		t.Fatal(err)
 	}
-	return &Pilot{Sway: sway.Client{R: f, Sock: "/x/sock"}, R: f, Log: lg, MaxEdge: 1280}, f
+	return &Pilot{Sway: sway.Client{R: f, Sock: "/x/sock"}, R: f, X: func(string) run.Runner { return xrun{f} }, Log: lg,
+		MaxEdge: 1280}, f
 }
 
 func boolStr(b bool) string {
@@ -139,7 +169,7 @@ func TestScreenshotCapturesOnlyTheAttachedWindow(t *testing.T) {
 	if grim[0] != "grim" || grim[2] != "100,50 800x600" {
 		t.Fatalf("grim argv = %v", grim)
 	}
-	if rep.PNG == nil || rep.Result["window"].(map[string]any)["id"] != int64(7) {
+	if rep.Image == nil || rep.Result["window"].(map[string]any)["id"] != int64(7) {
 		t.Fatalf("reply = %v", rep.Result)
 	}
 }
@@ -382,7 +412,7 @@ func TestBatchRunsStepsInOrderWithOneScreenshot(t *testing.T) {
 	if !slices.Equal(order, []string{"key w", "click button3", "key w"}) || grims != 1 {
 		t.Fatalf("order %v, %d screenshots", order, grims)
 	}
-	if rep.PNG == nil || rep.Result["steps_done"] != 4 {
+	if rep.Image == nil || rep.Result["steps_done"] != 4 {
 		t.Fatalf("reply %v", rep.Result)
 	}
 }
@@ -440,5 +470,96 @@ func TestBatchGuardsPasteOnLoginScreens(t *testing.T) {
 	p, _ := setup(t, false, true, "Sign in")
 	if _, err := p.Batch(context.Background(), []Step{{Key: "ctrl+v"}}); code(err) != ESecret {
 		t.Fatalf("want ESecret, got %v", err)
+	}
+}
+
+// sandboxed attaches a sandbox target: app pid 400, X window 0x2a00004 on display :12.
+func sandboxed(t *testing.T) (*Pilot, *fake) {
+	t.Helper()
+	p, f := setup(t, true, false, "Save")
+	if err := state.SaveTarget(state.Target{ID: 0x2a00004, PID: 400, App: "Stardew Valley", Display: ":12"}); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	return p, f
+}
+
+func noSway(t *testing.T, f *fake) {
+	t.Helper()
+	if slices.ContainsFunc(f.calls, func(c []string) bool { return c[0] == "swaymsg" || c[0] == "grim" || c[0] == "wtype" }) {
+		t.Fatalf("a sandbox action touched the user's desktop: %v", f.calls)
+	}
+}
+
+func TestSandboxScreenshotUsesItsOwnDisplay(t *testing.T) {
+	p, f := sandboxed(t)
+	rep, err := p.Screenshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSway(t, f)
+	imp := f.xcalls[len(f.xcalls)-1]
+	if imp[0] != "import" || !slices.Contains(imp, "root") || imp[slices.Index(imp, "-resize")+1] != "1280x720" {
+		t.Fatalf("import argv = %v", imp)
+	}
+	if rep.Image == nil || rep.Result["image"].(map[string]any)["width"] != 1280 || rep.Result["window"].(map[string]any)["kind"] != "sandbox" {
+		t.Fatalf("reply = %v", rep.Result)
+	}
+	if !slices.ContainsFunc(f.xcalls, func(c []string) bool { return slices.Contains(c, "windowfocus") && slices.Contains(c, "44040196") }) {
+		t.Fatalf("the sandboxed window was not focused on its display: %v", f.xcalls)
+	}
+}
+
+func TestSandboxClickAndKeysStayInTheSandbox(t *testing.T) {
+	p, f := sandboxed(t)
+	ctx := context.Background()
+	if _, err := p.Screenshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Click(ctx, 640, 360, "right", 1, 0); err != nil { // image 1280x720 of a 1600x900 display
+		t.Fatal(err)
+	}
+	click := []string{"xdotool", "mousemove", "800", "450", "mousedown", "3", "sleep", "0.060", "mouseup", "3"}
+	if !slices.ContainsFunc(f.xcalls, func(c []string) bool { return slices.Equal(c, click) }) {
+		t.Fatalf("no sandbox click %v in %v", click, f.xcalls)
+	}
+	if _, err := p.Batch(ctx, []Step{{Key: "w", HoldMS: 300}, {Click: []float64{10, 10}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Type(ctx, "hi", false); err != nil {
+		t.Fatal(err)
+	}
+	noSway(t, f)
+	if !slices.ContainsFunc(f.xcalls, func(c []string) bool { return slices.Contains(c, "keydown") && slices.Contains(c, "w") }) {
+		t.Fatalf("key not sent to the sandbox: %v", f.xcalls)
+	}
+}
+
+func TestSandboxAppGone(t *testing.T) {
+	p, f := sandboxed(t)
+	f.xgone = true
+	if _, err := p.Screenshot(context.Background()); code(err) != ETargetGone {
+		t.Fatalf("want ETargetGone, got %v", err)
+	}
+	if _, err := p.Key(context.Background(), "e", 0); code(err) != ETargetGone {
+		t.Fatalf("want ETargetGone, got %v", err)
+	}
+}
+
+func TestSandboxAppFollowsTheWindowSize(t *testing.T) {
+	p, f := sandboxed(t)
+	resized := func() bool {
+		return slices.ContainsFunc(f.xcalls, func(c []string) bool { return slices.Contains(c, "windowsize") })
+	}
+	if _, err := p.Screenshot(context.Background()); err != nil || resized() {
+		t.Fatalf("resized an app that already fills the display: %v %v", err, f.xcalls)
+	}
+	f.xwin = "1280x720" // the user made the sandbox window bigger
+	if _, err := p.Screenshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"xdotool", "windowmove", "44040196", "0", "0", "windowsize", "44040196", "1600", "900"}
+	if !slices.ContainsFunc(f.xcalls, func(c []string) bool { return slices.Equal(c, want) }) {
+		t.Fatalf("app not stretched to the display: %v", f.xcalls)
 	}
 }

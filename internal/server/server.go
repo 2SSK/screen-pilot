@@ -33,8 +33,8 @@ func reply(r pilot.Reply, err error) (*mcp.CallToolResult, any, error) {
 		return nil, nil, jerr
 	}
 	content := []mcp.Content{&mcp.TextContent{Text: string(text)}}
-	if r.PNG != nil {
-		content = append(content, &mcp.ImageContent{Data: r.PNG, MIMEType: "image/png"})
+	if r.Image != nil {
+		content = append(content, &mcp.ImageContent{Data: r.Image, MIMEType: pilot.ImageMIME})
 	}
 	return &mcp.CallToolResult{Content: content}, nil, nil
 }

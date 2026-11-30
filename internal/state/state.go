@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
-// Target is the window the user attached.
+// Target is the window the user attached: a sway container, or an X window in a sandbox display.
 type Target struct {
-	ID         int64  `json:"id"`
+	ID         int64  `json:"id"` // sway container id, or the X window id in a sandbox
 	PID        int    `json:"pid"`
 	App        string `json:"app"`
 	Title      string `json:"title"`
+	Display    string `json:"display,omitempty"`    // sandbox X display (":12"); empty for a desktop window
+	ServerPID  int    `json:"server_pid,omitempty"` // the sandbox X server, stopped by `detach --kill`
 	AttachedAt int64  `json:"attached_at"`
 }
 

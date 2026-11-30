@@ -27,6 +27,7 @@ import (
 	"github.com/2SSK/screen-pilot/internal/actlog"
 	"github.com/2SSK/screen-pilot/internal/pilot"
 	"github.com/2SSK/screen-pilot/internal/run"
+	"github.com/2SSK/screen-pilot/internal/sandbox"
 	"github.com/2SSK/screen-pilot/internal/server"
 	"github.com/2SSK/screen-pilot/internal/state"
 	"github.com/2SSK/screen-pilot/internal/sway"
@@ -40,12 +41,16 @@ const usage = `screen-pilot: let an AI agent operate one window you choose on yo
   screen-pilot attach [NAME]     pick the window the agent may use: by app name or title (e.g. stardew), else click it
   screen-pilot attach --id N     attach by container id (see windows)
   screen-pilot windows           list windows on every workspace: id, app, title
-  screen-pilot detach            stop the agent: no window attached, every action refused (bind to a key)
+  screen-pilot sandbox [--headless] [--size WxH] [--wait 90s] -- CMD...
+                                 run an app on its own private X server and attach it: the agent never moves your
+                                 focus, mouse or keyboard (Xephyr window you can glance at, or invisible Xvfb)
+  screen-pilot detach [--kill]   stop the agent: no window attached, every action refused (bind to a key);
+                                 --kill also shuts a sandbox down
   screen-pilot status            attached window, log file, missing dependencies
   screen-pilot serve             MCP server on stdio (started by the agent client)
 `
 
-var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool"}
+var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "Xephyr", "xauth", "import"}
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -70,7 +75,9 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 	case "windows":
 		return windows(ctx)
 	case "detach":
-		return state.ClearTarget()
+		return detach(args)
+	case "sandbox":
+		return startSandbox(ctx, args)
 	case "status":
 		return status(ctx)
 	case "serve":
@@ -220,6 +227,52 @@ func launch(ctx context.Context, args []string) error {
 	return fmt.Errorf("%s started (pid %d) but no new window appeared within 15 s; use `screen-pilot attach`", args[0], pid)
 }
 
+func startSandbox(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("sandbox", flag.ContinueOnError)
+	headless := fs.Bool("headless", false, "invisible Xvfb instead of a Xephyr window")
+	size := fs.String("size", sandbox.DefaultSize, "screen size WIDTHxHEIGHT")
+	wait := fs.Duration("wait", 90*time.Second, "how long to wait for the app's window")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	app := fs.Args()
+	if len(app) == 0 {
+		return errors.New("usage: screen-pilot sandbox [--headless] [--size WxH] -- CMD [ARGS...]")
+	}
+	sb, err := sandbox.Start(ctx, *size, *headless, app, *wait)
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(app[0])
+	if err := state.SaveTarget(state.Target{ID: sb.Window, PID: sb.AppPID, App: name, Title: sb.Title,
+		Display: sb.Display, ServerPID: sb.ServerPID}); err != nil {
+		sandbox.Stop(sb.ServerPID, sb.Display)
+		return err
+	}
+	fmt.Printf("sandbox %s: %s — %q. The agent can now use it without touching your desktop.\n", sb.Display, name, sb.Title)
+	fmt.Println("Stop it with: screen-pilot detach --kill")
+	return nil
+}
+
+func detach(args []string) error {
+	fs := flag.NewFlagSet("detach", flag.ContinueOnError)
+	kill := fs.Bool("kill", false, "also shut the sandbox down")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	t, ok, err := state.LoadTarget()
+	if err != nil {
+		return err
+	}
+	if err := state.ClearTarget(); err != nil {
+		return err
+	}
+	if *kill && ok && t.Display != "" {
+		sandbox.Stop(t.ServerPID, t.Display)
+	}
+	return nil
+}
+
 func logPath() string {
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
@@ -234,7 +287,12 @@ func status(ctx context.Context) error {
 		return err
 	}
 	info := map[string]any{"attached": attached, "log": logPath()}
-	if attached {
+	switch {
+	case attached && t.Display != "":
+		info["target"] = t
+		res, err := run.Exec{Env: sandbox.Env(t.Display)}.Run(ctx, []string{"xdotool", "getwindowname", strconv.FormatInt(t.ID, 10)}, 3*time.Second)
+		info["target_alive"] = err == nil && res.Code == 0
+	case attached:
 		info["target"] = t
 		if sc, _, err := client(ctx); err == nil {
 			if ws, err := sc.Windows(ctx); err == nil {
@@ -261,6 +319,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	lg, logErr := actlog.Open(logPath())
-	p := &pilot.Pilot{Sway: sc, R: r, Log: lg, LogErr: logErr, MaxEdge: 1280, Settle: 300 * time.Millisecond}
+	x := func(display string) run.Runner { return run.Exec{Env: sandbox.Env(display)} }
+	p := &pilot.Pilot{Sway: sc, R: r, X: x, Log: lg, LogErr: logErr, MaxEdge: 1280, Settle: 300 * time.Millisecond}
 	return server.New(p, version).Run(ctx, &mcp.StdioTransport{})
 }

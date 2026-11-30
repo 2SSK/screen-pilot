@@ -16,6 +16,15 @@ That installs the latest release to `~/.local/bin` (or build from source: `make 
 screen-pilot launch -- firefox            # start an app and attach it, or: screen-pilot attach firefox (by name), or attach (click a window)
 ```
 
+Want to keep using your desktop while the agent works (long runs, games)? Give the app its own private X server
+instead; the agent then never moves your focus, mouse or keyboard:
+
+```
+screen-pilot sandbox -- ~/.local/share/Steam/steamapps/common/Stardew\ Valley/StardewValley   # a Xephyr window you can park anywhere
+screen-pilot sandbox --headless -- CMD     # invisible (needs Xvfb: pacman -S xorg-server-xvfb)
+screen-pilot detach --kill                 # stop the agent and the sandbox
+```
+
 ## Connect an agent
 
 screen-pilot is a standard MCP server over stdio: any MCP client runs `~/.local/bin/screen-pilot serve`. Start the
@@ -70,7 +79,7 @@ Kill switch: `screen-pilot detach`
 
 | Agent tools | `screenshot` · `click` · `type` · `key` (optionally held) |
 |---|---|
-| **Your commands** | `launch -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach` · `status` |
+| **Your commands** | `launch -- CMD` · `sandbox [--headless] -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach [--kill]` · `status` |
 | **Needs** | sway, grim, slurp, wtype, xdotool |
 | **Build** | `make build` · `make test` · `make lint` · `make test-integration` · `make cover` · `scripts/record-demo.sh` |
 

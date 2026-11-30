@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/png" // decode screenshot size
+	_ "image/jpeg" // decode screenshot size
 	"log/slog"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -76,11 +77,17 @@ func holdMS(ms int) (int, error) {
 // focusTries is how many times focus is requested before giving up; Xwayland games can take a moment to accept it.
 const focusTries = 3
 
-// Reply is a tool result: JSON-able fields plus an optional PNG.
+// Reply is a tool result: JSON-able fields plus an optional JPEG screenshot.
 type Reply struct {
 	Result map[string]any
-	PNG    []byte
+	Image  []byte
 }
+
+// ImageMIME is the screenshot format: JPEG is several times smaller than PNG for the same pixels.
+const ImageMIME = "image/jpeg"
+
+// jpegQuality balances screenshot size against legibility of small text.
+const jpegQuality = "85"
 
 // Shot remembers what the latest screenshot showed, for coordinate mapping.
 type Shot struct {
@@ -93,6 +100,7 @@ type Shot struct {
 type Pilot struct {
 	Sway    sway.Client
 	R       run.Runner
+	X       func(display string) run.Runner // runs commands against a sandbox's own X display
 	Log     *actlog.Log
 	LogErr  error
 	MaxEdge int
@@ -150,6 +158,10 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 	if !ok {
 		return t, sway.Window{}, nil, fail(ENoTarget, "no window attached; ask the user to run `screen-pilot attach`")
 	}
+	if t.Display != "" {
+		w, err := p.sandbox(ctx, t)
+		return t, w, nil, err
+	}
 	for attempt := 0; ; attempt++ {
 		ws, err := p.Sway.Windows(ctx)
 		if err != nil {
@@ -176,19 +188,77 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 	}
 }
 
+// sandbox checks that the sandboxed app's window still exists and focuses it on the sandbox's own X display. The
+// user's desktop (sway focus, seat, keyboard) is never touched. The app is kept filling the display, which follows
+// the size of the sandbox window on the desktop, so the display is the app.
+// X window ids are not reused while the server runs, so the id alone identifies the app.
+func (p *Pilot) sandbox(ctx context.Context, t state.Target) (sway.Window, error) {
+	x := p.X(t.Display)
+	wid := strconv.FormatInt(t.ID, 10)
+	res, err := x.Run(ctx, []string{"xdotool", "getwindowname", wid, "getwindowgeometry", "--shell", wid,
+		"windowfocus", wid, "getdisplaygeometry"}, 3*time.Second)
+	if err != nil {
+		return sway.Window{}, err
+	}
+	if res.Code != 0 {
+		return sway.Window{}, fail(ETargetGone, "the sandboxed app (%s) is gone; ask the user to start it again with `screen-pilot sandbox`", t.App)
+	}
+	lines := strings.Split(strings.TrimSpace(string(res.Stdout)), "\n")
+	var wd, ht int
+	if _, err := fmt.Sscanf(lines[len(lines)-1], "%d %d", &wd, &ht); err != nil || wd <= 0 || ht <= 0 {
+		return sway.Window{}, fail(EInternal, "cannot read the sandbox size: %q", res.Stdout)
+	}
+	geo := map[string]string{}
+	for _, l := range lines[1 : len(lines)-1] {
+		if k, v, ok := strings.Cut(l, "="); ok {
+			geo[k] = v
+		}
+	}
+	if geo["X"] != "0" || geo["Y"] != "0" || geo["WIDTH"] != strconv.Itoa(wd) || geo["HEIGHT"] != strconv.Itoa(ht) {
+		res, err := x.Run(ctx, []string{"xdotool", "windowmove", wid, "0", "0", "windowsize", wid, strconv.Itoa(wd), strconv.Itoa(ht)}, 3*time.Second)
+		if err != nil {
+			return sway.Window{}, err
+		}
+		if res.Code != 0 {
+			return sway.Window{}, fail(EInternal, "resize the sandboxed app: %s", strings.TrimSpace(string(res.Stderr)))
+		}
+	}
+	return sway.Window{ID: t.ID, PID: t.PID, App: t.App, Title: lines[0], Shell: sandboxShell,
+		Rect: sway.Rect{Width: wd, Height: ht}, Focused: true, Visible: true}, nil
+}
+
+// sandboxShell marks a window that lives in a sandbox X display.
+const sandboxShell = "sandbox"
+
+// on returns the runner for the target: the sandbox's display, or the user's desktop.
+func (p *Pilot) on(t state.Target) run.Runner {
+	if t.Display != "" {
+		return p.X(t.Display)
+	}
+	return p.R
+}
+
 func brief(w sway.Window) map[string]any {
 	return map[string]any{"id": w.ID, "app": w.App, "title": w.Title, "kind": w.Shell,
 		"size": []int{w.Rect.Width, w.Rect.Height}}
 }
 
-func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
-	outScale, err := p.Sway.MaxScale(ctx)
-	if err != nil {
-		return Reply{}, err
+func (p *Pilot) capture(ctx context.Context, t state.Target, w sway.Window) (Reply, error) {
+	edge := float64(p.MaxEdge) / float64(max(w.Rect.Width, w.Rect.Height))
+	var argv []string
+	if w.Shell == sandboxShell {
+		scale := math.Min(1, edge)
+		size := fmt.Sprintf("%dx%d", int(math.Round(float64(w.Rect.Width)*scale)), int(math.Round(float64(w.Rect.Height)*scale)))
+		argv = []string{"import", "-window", "root", "-resize", size, "-quality", jpegQuality, "jpg:-"}
+	} else {
+		outScale, err := p.Sway.MaxScale(ctx)
+		if err != nil {
+			return Reply{}, err
+		}
+		geom := fmt.Sprintf("%d,%d %dx%d", w.Rect.X, w.Rect.Y, w.Rect.Width, w.Rect.Height)
+		argv = []string{"grim", "-g", geom, "-s", fmt.Sprintf("%.4f", math.Min(outScale, edge)), "-t", "jpeg", "-q", jpegQuality, "-"}
 	}
-	scale := math.Min(outScale, float64(p.MaxEdge)/float64(max(w.Rect.Width, w.Rect.Height)))
-	geom := fmt.Sprintf("%d,%d %dx%d", w.Rect.X, w.Rect.Y, w.Rect.Width, w.Rect.Height)
-	res, err := p.R.Run(ctx, []string{"grim", "-g", geom, "-s", fmt.Sprintf("%.4f", scale), "-t", "png", "-"}, 4*time.Second)
+	res, err := p.on(t).Run(ctx, argv, 4*time.Second)
 	if errors.Is(err, run.ErrTimeout) {
 		return Reply{}, fail(ENotRendering, "the screen produced no frame in 4 s (display off or locked?); ask the user")
 	}
@@ -196,7 +266,7 @@ func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
 		return Reply{}, err
 	}
 	if res.Code != 0 {
-		return Reply{}, fail(EInternal, "grim: %s", strings.TrimSpace(string(res.Stderr)))
+		return Reply{}, fail(EInternal, "%s: %s", argv[0], strings.TrimSpace(string(res.Stderr)))
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(res.Stdout))
 	if err != nil {
@@ -204,7 +274,7 @@ func (p *Pilot) capture(ctx context.Context, w sway.Window) (Reply, error) {
 	}
 	p.last = &Shot{WinID: w.ID, Rect: w.Rect, Scale: float64(cfg.Width) / float64(w.Rect.Width)}
 	return Reply{Result: map[string]any{"window": brief(w), "image": map[string]any{"width": cfg.Width, "height": cfg.Height}},
-		PNG: res.Stdout}, nil
+		Image: res.Stdout}, nil
 }
 
 // after waits for the UI to settle and returns a fresh view of the attached app.
@@ -214,11 +284,11 @@ func (p *Pilot) after(ctx context.Context, result map[string]any) (Reply, error)
 		return Reply{}, ctx.Err()
 	case <-time.After(p.Settle):
 	}
-	_, w, _, err := p.focus(ctx)
+	t, w, _, err := p.focus(ctx)
 	if err != nil {
 		return Reply{}, err
 	}
-	rep, err := p.capture(ctx, w)
+	rep, err := p.capture(ctx, t, w)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -232,11 +302,11 @@ func (p *Pilot) after(ctx context.Context, result map[string]any) (Reply, error)
 // Screenshot shows the attached app's current window.
 func (p *Pilot) Screenshot(ctx context.Context) (Reply, error) {
 	return p.do(ctx, "screenshot", nil, func(ctx context.Context) (Reply, error) {
-		_, w, _, err := p.focus(ctx)
+		t, w, _, err := p.focus(ctx)
 		if err != nil {
 			return Reply{}, err
 		}
-		return p.capture(ctx, w)
+		return p.capture(ctx, t, w)
 	})
 }
 
@@ -281,6 +351,9 @@ func (p *Pilot) click(ctx context.Context, x, y float64, button string, count, m
 	if !w.Rect.Contains(lx, ly) {
 		return fail(EBadArgument, "(%g, %g) is outside the screenshot", x, y)
 	}
+	if w.Shell == sandboxShell {
+		return p.sandboxClick(ctx, t, lx, ly, button, count, ms)
+	}
 	for _, o := range ws {
 		if o.Floating && o.Visible && o.PID != t.PID && o.Rect.Contains(lx, ly) {
 			return fail(EOccluded, "another app (%s) covers that point; ask the user to move it", o.App)
@@ -293,9 +366,29 @@ func (p *Pilot) click(ctx context.Context, x, y float64, button string, count, m
 	return p.Sway.Click(ctx, seat, lx, ly, button, count, time.Duration(ms)*time.Millisecond)
 }
 
+// sandboxClick clicks with the sandbox display's own pointer.
+func (p *Pilot) sandboxClick(ctx context.Context, t state.Target, x, y int, button string, count, ms int) error {
+	b := strings.TrimPrefix(sway.Button[button], "button")
+	argv := []string{"xdotool", "mousemove", strconv.Itoa(x), strconv.Itoa(y)}
+	for i := range count {
+		if i > 0 {
+			argv = append(argv, "sleep", "0.060")
+		}
+		argv = append(argv, "mousedown", b, "sleep", fmt.Sprintf("%.3f", float64(ms)/1000), "mouseup", b)
+	}
+	res, err := p.on(t).Run(ctx, argv, 10*time.Second)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return fail(EInternal, "xdotool: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	return nil
+}
+
 // keyboard focuses the app, applies the secret guard and runs a wtype/xdotool argv.
 func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, error), secretGuard bool) error {
-	_, w, _, err := p.focus(ctx)
+	t, w, _, err := p.focus(ctx)
 	if err != nil {
 		return err
 	}
@@ -307,7 +400,7 @@ func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, 
 	if err != nil {
 		return fail(EBadArgument, "%v", err)
 	}
-	res, err := p.R.Run(ctx, a, 10*time.Second+time.Duration(len(a[len(a)-1]))*30*time.Millisecond)
+	res, err := p.on(t).Run(ctx, a, 10*time.Second+time.Duration(len(a[len(a)-1]))*30*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -321,7 +414,7 @@ func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, 
 func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, error) {
 	args := map[string]any{"text": actlog.Mask(text), "not_secret": notSecret}
 	return p.do(ctx, "type", args, func(ctx context.Context) (Reply, error) {
-		err := p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.TextArgv(text, w.XWayland()) }, !notSecret)
+		err := p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.TextArgv(text, w.X11()) }, !notSecret)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -359,7 +452,7 @@ func checkKey(chord string, hold int) (keys.Chord, int, error) {
 
 // press holds a parsed chord for ms; paste chords are refused on login screens.
 func (p *Pilot) press(ctx context.Context, chord string, c keys.Chord, ms int) error {
-	return p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.ChordArgv(c, w.XWayland(), ms), nil },
+	return p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.ChordArgv(c, w.X11(), ms), nil },
 		PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")))
 }
 

@@ -22,7 +22,7 @@ func TestParseTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ws) != 3 || ws[0].App != "Tk" || !ws[0].XWayland() || ws[1].ID != 7 || !ws[2].Floating || ws[1].Floating {
+	if len(ws) != 3 || ws[0].App != "Tk" || !ws[0].X11() || ws[1].ID != 7 || !ws[2].Floating || ws[1].Floating {
 		t.Fatalf("windows = %+v", ws)
 	}
 	if f, ok := Focused(ws); !ok || f.ID != 7 {
