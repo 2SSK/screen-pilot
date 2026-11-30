@@ -9,14 +9,14 @@ dialogs). You choose the window; `detach` stops the agent instantly. Go, one sta
 
 ```
 you:    screen-pilot launch -- CMD   |   screen-pilot attach [NAME] (by app/title, else click)   →  target.json
-        screen-pilot sandbox [--headless] -- CMD   (own X server: the agent never touches your desktop)
+        screen-pilot sandbox [--headless] -- CMD   (own nested sway: the agent never touches your desktop)
 agent:  screenshot → decide → click / type / key / batch → (returned screenshot) → …
 you:    screen-pilot detach  (kill switch, bind it to a key)
 ```
 
 | Tool | Does |
 |---|---|
-| `screenshot` | focus the app, capture its focused window (`grim -g <rect>`, or `import -window root` in a sandbox), long edge ≤ 1280 px, JPEG q85 (~4× smaller than PNG) |
+| `screenshot` | focus the app, capture its focused window (`grim -g <rect>`, on the sandbox's display for a sandbox), long edge ≤ 1280 px, JPEG q85 (~4× smaller than PNG) |
 | `click x y [button] [count] [hold_ms]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release`, button held 60 ms (or `hold_ms` ≤ 5000) |
 | `type text [not_secret]` | `wtype` (Wayland) or `xdotool` (Xwayland); ≤ 2000 chars |
 | `key chord [hold_ms]` | e.g. `ctrl+s`, `enter`, `alt+f4`, `page_down` (`_`/`-` in names are ignored); `w+d` holds several keys together; held 60 ms, or `hold_ms` (≤ 5000), e.g. to walk in a game |
@@ -26,16 +26,21 @@ Every action focuses the attached app first (up to 3 tries, 0/50/100 ms apart), 
 
 ## Sandbox
 
-`screen-pilot sandbox [--headless] [--size WxH] -- CMD` starts a private X server on the first free display from `:10`
-(Xephyr: a normal tiled window whose screen follows its size, so the app always fills it; `--headless`: invisible Xvfb), runs CMD there with
-`DISPLAY` set and `WAYLAND_DISPLAY` removed (`SDL_VIDEODRIVER=x11`), waits for its window, sizes it to fill the display,
-and attaches it (`display` and `server_pid` in target.json). No window manager: one full-screen window needs none.
+`screen-pilot sandbox [--headless [--size WxH]] -- CMD` starts a nested sway in `$XDG_RUNTIME_DIR/screen-pilot/sb-*`
+(own `SWAYSOCK`, Wayland display and Xwayland), runs CMD in it as an X11 client (`DISPLAY` of the nested Xwayland;
+`WAYLAND_DISPLAY`/`SWAYSOCK` removed; `SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`), waits for its
+window and attaches it (`sandbox` in target.json). Both modes render on the GPU (wlroots picks it).
 
-Every tool then acts on that display with its own pointer and keyboard (`xdotool`, `import`) and never calls sway, grim
-or wtype, so your focus, mouse and keyboard stay yours. Access needs a fresh cookie in
-`$XDG_RUNTIME_DIR/screen-pilot/xauth<N>` (no `-ac`, no TCP). The app is identified by its X window id (not reused
-while the server runs; Tk sets no `_NET_WM_PID`). `detach --kill` also stops the server, after checking the pid still
-runs Xephyr/Xvfb. GL apps render with Mesa llvmpipe (CPU); fine for 2D games.
+| Mode | How | Shows | Keeps running when hidden |
+|---|---|---|---|
+| default | `WLR_BACKENDS=wayland`: a normal, tiled window on your desktop; its output follows the window size | yes | no: a nested compositor only draws while shown (`E_NOT_RENDERING` explains) |
+| `--headless` | `WLR_BACKENDS=headless`, `WLR_LIBINPUT_NO_DEVICES=1`, output `WxH@30Hz` | no | yes |
+
+Every tool then talks to the nested sway only: its IPC for windows and focus, `grim` on its Wayland display,
+`xdotool` on its Xwayland for keys and clicks (a headless seat has no pointer; XTEST into Xwayland needs none). Your
+focus, pointer and keyboard are never used. `detach --kill` asks the nested sway to exit over its socket (a pid is
+signalled only if it still runs `sway`) and removes its directory. Measured with Stardew Valley: Xephyr + llvmpipe
+(the previous design) ~600 % CPU; nested sway on the Intel GPU ~3 % (window), ~7 % (headless at 30 Hz).
 
 ## Safety
 
@@ -61,7 +66,7 @@ covering a click. Each look-act step takes ~0.5–1 s, so fast real-time games a
 | `internal/run` | shell-free command runner, forbidden binaries |
 | `internal/sway` | window tree, focus, seat cursor click, new-window lookup |
 | `internal/keys` | chord parsing, wtype/xdotool argv |
-| `internal/sandbox` | private X server, free display, cookie, app window setup, stop |
+| `internal/sandbox` | nested sway (window or headless), app environment, tools pointed at it, stop |
 | `internal/state` | `$XDG_RUNTIME_DIR/screen-pilot/target.json` |
 | `internal/actlog` | action log, token masking, rotation |
 | `internal/pilot` | the tools: focus, guards, coordinates, logging |
@@ -82,8 +87,9 @@ Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, g
   → every key tap and click is held 60 ms; an Xwayland game can also take a moment to accept focus → focus is retried.
 - Each look-act round-trip costs seconds; a game clock keeps running meanwhile → `batch` runs known sequences
   (a walking route, repeated tool use) in one call.
-- Focus moving to the app on every action makes the desktop unusable during long sessions (games) → `sandbox`:
-  a private X server with its own seat; no openbox needed for one full-screen window.
+- Focus moving to the app on every action makes the desktop unusable during long sessions (games) → `sandbox`.
+  A private X server (Xephyr/Xvfb) has no GPU: llvmpipe drew Stardew at ~600 % CPU, unthrottled → nested sway, which
+  renders on the GPU. No window manager needed: sway is one.
 - Claude Code keeps every returned image on disk for the session → JPEG instead of PNG.
 - Window borders change sizes → never assume sizes; read rects from the tree and the scale from the PNG.
 

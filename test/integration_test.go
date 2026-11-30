@@ -206,114 +206,89 @@ func TestDriveRealApps(t *testing.T) {
 	}
 }
 
-// TestSandboxLeavesTheDesktopAlone runs the Tk logger in a sandbox X server (inside the nested sway, so nothing shows
-// on the real desktop) and drives it: input must reach the app while the desktop's focus never moves.
+// TestSandboxLeavesTheDesktopAlone runs the Tk logger in a sandbox (a nested sway inside the test's nested sway, so
+// nothing shows on the real desktop), visible and headless, and drives it: input must reach the app while the
+// desktop's focus never moves.
 func TestSandboxLeavesTheDesktopAlone(t *testing.T) {
 	c := nested(t)
-	for _, b := range []string{"Xephyr", "xauth", "import"} {
-		if _, err := exec.LookPath(b); err != nil {
-			t.Skipf("missing %s", b)
-		}
-	}
 	ctx := context.Background()
-	logFile := filepath.Join(t.TempDir(), "events.log")
-	app, _ := filepath.Abs(filepath.Join("..", "tests", "apps", "tk_logger.py"))
 	bin := filepath.Join(t.TempDir(), "screen-pilot")
 	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/screen-pilot").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
-	if out, err := exec.Command(bin, "sandbox", "--size", "1280x720", "--", "/usr/bin/python3", app, logFile).CombinedOutput(); err != nil {
-		t.Fatalf("sandbox: %v %s", err, out)
-	}
-	tgt, ok, err := state.LoadTarget()
-	if err != nil || !ok || tgt.Display == "" {
-		t.Fatalf("not attached to a sandbox: %+v %v", tgt, err)
-	}
-	t.Cleanup(func() { _ = exec.Command(bin, "detach", "--kill").Run() })
-	waitFor(t, logFile, "ready")
-	focused := func() int64 {
-		ws, _ := c.Windows(ctx)
-		f, _ := sway.Focused(ws)
-		return f.ID
-	}
-	// The user goes back to work: focus the desktop's other window (the Xephyr one may have grabbed focus on start).
-	ws, _ := c.Windows(ctx)
-	var other int64
-	for _, w := range ws {
-		if !strings.HasPrefix(w.Title, "screen-pilot sandbox") {
-			other = w.ID
-		}
-	}
-	if other == 0 {
-		cmd := exec.Command("/usr/bin/python3", filepath.Join("..", "tests", "apps", "gtk_logger.py"), filepath.Join(t.TempDir(), "gtk.log"))
-		cmd.Env = os.Environ()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = cmd.Process.Kill() })
-		time.Sleep(1500 * time.Millisecond)
-	}
-	before := focused()
-	lg, err := actlog.Open(filepath.Join(t.TempDir(), "actions.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	x := func(d string) run.Runner { return run.Exec{Env: sandbox.Env(d)} }
-	p := &pilot.Pilot{Sway: c, R: c.R, X: x, Log: lg, MaxEdge: 1280, Settle: 150 * time.Millisecond}
-	rep, err := p.Screenshot(ctx)
-	if err != nil || rep.Image == nil || rep.Result["window"].(map[string]any)["kind"] != "sandbox" {
-		t.Fatalf("screenshot: %v %v", err, rep.Result)
-	}
-	if _, err := p.Type(ctx, "sandboxed", false); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, logFile, "text sandboxed")
-	if _, err := p.Batch(ctx, []pilot.Step{{Key: "a+b"}, {Click: []float64{400, 500}, Button: "right"}}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, logFile, "text sandboxedab")
-	waitFor(t, logFile, "click 3 400 500")
-	if after := focused(); after != before {
-		t.Fatalf("the desktop focus moved from %d to %d", before, after)
-	}
-	if out, err := exec.Command(bin, "detach", "--kill").CombinedOutput(); err != nil {
-		t.Fatalf("detach --kill: %v %s", err, out)
-	}
-	time.Sleep(500 * time.Millisecond)
-	if err := exec.Command("kill", "-0", strconv.Itoa(tgt.ServerPID)).Run(); err == nil {
-		t.Fatal("the sandbox X server still runs after detach --kill")
+	app, _ := filepath.Abs(filepath.Join("..", "tests", "apps", "tk_logger.py"))
+	for _, mode := range []string{"visible", "headless"} {
+		t.Run(mode, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "events.log")
+			args := []string{"sandbox"}
+			if mode == "headless" {
+				args = append(args, "--headless", "--size", "1280x800")
+			}
+			args = append(args, "--", "/usr/bin/python3", app, logFile)
+			if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
+				t.Fatalf("sandbox: %v %s", err, out)
+			}
+			tgt, ok, err := state.LoadTarget()
+			if err != nil || !ok || tgt.Sandbox == nil || tgt.Sandbox.Headless != (mode == "headless") {
+				t.Fatalf("not attached to a %s sandbox: %+v %v", mode, tgt, err)
+			}
+			t.Cleanup(func() { _ = exec.Command(bin, "detach", "--kill").Run() })
+			waitFor(t, logFile, "ready")
+			focused := func() int64 {
+				ws, _ := c.Windows(ctx)
+				f, _ := sway.Focused(ws)
+				return f.ID
+			}
+			before := focused()
+			lg, err := actlog.Open(filepath.Join(t.TempDir(), "actions.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &pilot.Pilot{Sway: c, R: c.R, Nested: sandbox.Tools, Log: lg, MaxEdge: 1280, Settle: 150 * time.Millisecond}
+			rep, err := p.Screenshot(ctx)
+			if err != nil || rep.Image == nil {
+				t.Fatalf("screenshot: %v", err)
+			}
+			if _, err := p.Type(ctx, "sandboxed", false); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, logFile, "text sandboxed")
+			// Image (400, 500) maps to the sandbox's layout through the screenshot's scale.
+			img := rep.Result["image"].(map[string]any)
+			scale := float64(img["width"].(int)) / float64(rep.Result["window"].(map[string]any)["size"].([]int)[0])
+			if _, err := p.Batch(ctx, []pilot.Step{{Key: "a+b"}, {Click: []float64{400 * scale, 500 * scale}, Button: "right"}}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, logFile, "text sandboxedab")
+			waitFor(t, logFile, "click 3 400 500")
+			if after := focused(); after != before {
+				t.Fatalf("the desktop focus moved from %d to %d", before, after)
+			}
+			if out, err := exec.Command(bin, "detach", "--kill").CombinedOutput(); err != nil {
+				t.Fatalf("detach --kill: %v %s", err, out)
+			}
+			time.Sleep(500 * time.Millisecond)
+			if _, err := os.Stat(filepath.Dir(tgt.Sandbox.Sock)); !os.IsNotExist(err) {
+				t.Fatalf("the sandbox is still there after detach --kill: %v", err)
+			}
+		})
 	}
 }
 
-// TestSandboxStartAndCleanup covers the sandbox package in process: an app that opens no window fails and leaves no X
-// server behind; a real app gets a window that fills the display.
-func TestSandboxStartAndCleanup(t *testing.T) {
+// TestSandboxStartFailsCleanly covers the sandbox package in process: an app that opens no window fails and leaves no
+// nested sway behind; a bad size fails before anything starts.
+func TestSandboxStartFailsCleanly(t *testing.T) {
 	nested(t)
-	if _, err := exec.LookPath("Xephyr"); err != nil {
-		t.Skip("missing Xephyr")
-	}
 	ctx := context.Background()
-	if _, err := sandbox.Start(ctx, "640x480", false, []string{"sleep", "5"}, time.Second); err == nil ||
-		!strings.Contains(err.Error(), "opened no window") {
-		t.Fatalf("want a no-window error, got %v", err)
-	}
-	if _, err := sandbox.Start(ctx, "10x10", false, []string{"true"}, time.Second); err == nil {
+	if _, err := sandbox.Start(ctx, true, "10x10", []string{"true"}, time.Second); err == nil {
 		t.Fatal("a bad size must fail")
 	}
-	logFile := filepath.Join(t.TempDir(), "events.log")
-	app, _ := filepath.Abs(filepath.Join("..", "tests", "apps", "tk_logger.py"))
-	sb, err := sandbox.Start(ctx, "800x600", false, []string{"/usr/bin/python3", app, logFile}, 20*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	_, err := sandbox.Start(ctx, true, "640x480", []string{"sleep", "5"}, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "opened no window") {
+		t.Fatalf("want a no-window error, got %v", err)
 	}
-	defer sandbox.Stop(sb.ServerPID, sb.Display)
-	x := run.Exec{Env: sandbox.Env(sb.Display)}
-	disp, _ := x.Run(ctx, []string{"xdotool", "getdisplaygeometry"}, 3*time.Second)
-	res, err := x.Run(ctx, []string{"xdotool", "getwindowgeometry", strconv.FormatInt(sb.Window, 10)}, 3*time.Second)
-	if err != nil || !strings.Contains(string(res.Stdout), strings.Replace(strings.TrimSpace(string(disp.Stdout)), " ", "x", 1)) {
-		t.Fatalf("window %s does not fill the display %s: %v", res.Stdout, disp.Stdout, err)
-	}
-	if sb.Title != "tk-logger" {
-		t.Fatalf("title %q", sb.Title)
+	time.Sleep(500 * time.Millisecond)
+	if left, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "screen-pilot", "sb-*")); len(left) != 0 {
+		t.Fatalf("a failed start left %v behind", left)
 	}
 }

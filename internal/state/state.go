@@ -11,15 +11,23 @@ import (
 	"time"
 )
 
-// Target is the window the user attached: a sway container, or an X window in a sandbox display.
+// Target is the window the user attached: a container on the user's sway, or in a sandbox's nested sway.
 type Target struct {
-	ID         int64  `json:"id"` // sway container id, or the X window id in a sandbox
-	PID        int    `json:"pid"`
-	App        string `json:"app"`
-	Title      string `json:"title"`
-	Display    string `json:"display,omitempty"`    // sandbox X display (":12"); empty for a desktop window
-	ServerPID  int    `json:"server_pid,omitempty"` // the sandbox X server, stopped by `detach --kill`
-	AttachedAt int64  `json:"attached_at"`
+	ID         int64    `json:"id"` // sway container id (in the sandbox's sway, if any)
+	PID        int      `json:"pid"`
+	App        string   `json:"app"`
+	Title      string   `json:"title"`
+	Sandbox    *Sandbox `json:"sandbox,omitempty"`
+	AttachedAt int64    `json:"attached_at"`
+}
+
+// Sandbox is a nested sway that runs the target app away from the user's desktop.
+type Sandbox struct {
+	Sock     string `json:"sock"`    // its SWAYSOCK
+	Wayland  string `json:"wayland"` // its WAYLAND_DISPLAY (absolute socket path)
+	X        string `json:"x"`       // its Xwayland DISPLAY
+	PID      int    `json:"pid"`     // the nested sway, stopped by `detach --kill`
+	Headless bool   `json:"headless"`
 }
 
 func path() (string, error) {

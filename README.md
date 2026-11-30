@@ -16,14 +16,17 @@ That installs the latest release to `~/.local/bin` (or build from source: `make 
 screen-pilot launch -- firefox            # start an app and attach it, or: screen-pilot attach firefox (by name), or attach (click a window)
 ```
 
-Want to keep using your desktop while the agent works (long runs, games)? Give the app its own private X server
-instead; the agent then never moves your focus, mouse or keyboard:
+Want to keep using your desktop while the agent works (long runs, games)? Give the app its own nested sway instead;
+the agent then never moves your focus, mouse or keyboard, and the app still renders on your GPU:
 
 ```
-screen-pilot sandbox -- ~/.local/share/Steam/steamapps/common/Stardew\ Valley/StardewValley   # a Xephyr window you can park anywhere
-screen-pilot sandbox --headless -- CMD     # invisible (needs Xvfb: pacman -S xorg-server-xvfb)
+screen-pilot sandbox -- ~/.local/share/Steam/steamapps/common/Stardew\ Valley/StardewValley   # a normal window you can watch
+screen-pilot sandbox --headless -- CMD     # no window: keeps running when you are not looking
 screen-pilot detach --kill                 # stop the agent and the sandbox
 ```
+
+A sandbox window only draws while it is visible (on screen on some workspace); use `--headless` to keep the app
+running while you look elsewhere.
 
 ## Connect an agent
 

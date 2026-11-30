@@ -41,16 +41,17 @@ const usage = `screen-pilot: let an AI agent operate one window you choose on yo
   screen-pilot attach [NAME]     pick the window the agent may use: by app name or title (e.g. stardew), else click it
   screen-pilot attach --id N     attach by container id (see windows)
   screen-pilot windows           list windows on every workspace: id, app, title
-  screen-pilot sandbox [--headless] [--size WxH] [--wait 90s] -- CMD...
-                                 run an app on its own private X server and attach it: the agent never moves your
-                                 focus, mouse or keyboard (Xephyr window you can glance at, or invisible Xvfb)
+  screen-pilot sandbox [--headless [--size WxH]] [--wait 90s] -- CMD...
+                                 run an app in its own nested sway and attach it: the agent never moves your focus,
+                                 mouse or keyboard. A normal window you can watch (it draws only while shown), or
+                                 --headless: no window, keeps running off screen. Both render on the GPU
   screen-pilot detach [--kill]   stop the agent: no window attached, every action refused (bind to a key);
                                  --kill also shuts a sandbox down
   screen-pilot status            attached window, log file, missing dependencies
   screen-pilot serve             MCP server on stdio (started by the agent client)
 `
 
-var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "Xephyr", "xauth", "import"}
+var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "sway", "dbus-run-session"}
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -229,27 +230,30 @@ func launch(ctx context.Context, args []string) error {
 
 func startSandbox(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("sandbox", flag.ContinueOnError)
-	headless := fs.Bool("headless", false, "invisible Xvfb instead of a Xephyr window")
-	size := fs.String("size", sandbox.DefaultSize, "screen size WIDTHxHEIGHT")
+	headless := fs.Bool("headless", false, "no window: run off screen")
+	size := fs.String("size", sandbox.DefaultSize, "headless screen size WIDTHxHEIGHT (a window takes its own size)")
 	wait := fs.Duration("wait", 90*time.Second, "how long to wait for the app's window")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	app := fs.Args()
 	if len(app) == 0 {
-		return errors.New("usage: screen-pilot sandbox [--headless] [--size WxH] -- CMD [ARGS...]")
+		return errors.New("usage: screen-pilot sandbox [--headless [--size WxH]] -- CMD [ARGS...]")
 	}
-	sb, err := sandbox.Start(ctx, *size, *headless, app, *wait)
+	st, err := sandbox.Start(ctx, *headless, *size, app, *wait)
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(app[0])
-	if err := state.SaveTarget(state.Target{ID: sb.Window, PID: sb.AppPID, App: name, Title: sb.Title,
-		Display: sb.Display, ServerPID: sb.ServerPID}); err != nil {
-		sandbox.Stop(sb.ServerPID, sb.Display)
+	w := st.Window
+	if err := state.SaveTarget(state.Target{ID: w.ID, PID: w.PID, App: w.App, Title: w.Title, Sandbox: &st.Sandbox}); err != nil {
+		sandbox.Stop(st.Sandbox)
 		return err
 	}
-	fmt.Printf("sandbox %s: %s — %q. The agent can now use it without touching your desktop.\n", sb.Display, name, sb.Title)
+	where := "in a window"
+	if *headless {
+		where = "headless"
+	}
+	fmt.Printf("sandbox (%s): %s — %q. The agent can now use it without touching your desktop.\n", where, w.App, w.Title)
 	fmt.Println("Stop it with: screen-pilot detach --kill")
 	return nil
 }
@@ -267,8 +271,8 @@ func detach(args []string) error {
 	if err := state.ClearTarget(); err != nil {
 		return err
 	}
-	if *kill && ok && t.Display != "" {
-		sandbox.Stop(t.ServerPID, t.Display)
+	if *kill && ok && t.Sandbox != nil {
+		sandbox.Stop(*t.Sandbox)
 	}
 	return nil
 }
@@ -288,10 +292,12 @@ func status(ctx context.Context) error {
 	}
 	info := map[string]any{"attached": attached, "log": logPath()}
 	switch {
-	case attached && t.Display != "":
+	case attached && t.Sandbox != nil:
 		info["target"] = t
-		res, err := run.Exec{Env: sandbox.Env(t.Display)}.Run(ctx, []string{"xdotool", "getwindowname", strconv.FormatInt(t.ID, 10)}, 3*time.Second)
-		info["target_alive"] = err == nil && res.Code == 0
+		sc, _ := sandbox.Tools(*t.Sandbox)
+		ws, err := sc.Windows(ctx)
+		w, ok := sway.ByID(ws, t.ID)
+		info["target_alive"] = err == nil && ok && w.PID == t.PID
 	case attached:
 		info["target"] = t
 		if sc, _, err := client(ctx); err == nil {
@@ -319,7 +325,6 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	lg, logErr := actlog.Open(logPath())
-	x := func(display string) run.Runner { return run.Exec{Env: sandbox.Env(display)} }
-	p := &pilot.Pilot{Sway: sc, R: r, X: x, Log: lg, LogErr: logErr, MaxEdge: 1280, Settle: 300 * time.Millisecond}
+	p := &pilot.Pilot{Sway: sc, R: r, Nested: sandbox.Tools, Log: lg, LogErr: logErr, MaxEdge: 1280, Settle: 300 * time.Millisecond}
 	return server.New(p, version).Run(ctx, &mcp.StdioTransport{})
 }

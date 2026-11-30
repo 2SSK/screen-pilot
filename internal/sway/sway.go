@@ -40,8 +40,8 @@ type Window struct {
 	Floating bool   `json:"floating"`
 }
 
-// X11 reports whether the window is an X11 client: under Xwayland, or in a screen-pilot sandbox X display.
-func (w Window) X11() bool { return w.Shell == "xwayland" || w.Shell == "sandbox" }
+// X11 reports whether the window is an X11 client (under Xwayland).
+func (w Window) X11() bool { return w.Shell == "xwayland" }
 
 type node struct {
 	ID       int64  `json:"id"`

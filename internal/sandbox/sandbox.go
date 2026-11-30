@@ -1,12 +1,11 @@
-// Package sandbox runs an app on its own private X server (Xephyr, or Xvfb when headless), so the agent can drive
-// it with that server's own pointer and keyboard while the user keeps using the desktop. No window manager: the
-// app's one window is sized to fill the display and focused directly.
+// Package sandbox runs an app in its own nested sway, so the agent can drive it while the user keeps using the
+// desktop: the nested sway has its own focus, and the agent's clicks and keys go to its Xwayland, never to the user's
+// seat. Visible mode is a normal window on the user's desktop (GPU rendered, but it only draws while shown);
+// headless mode has no window at all and renders off screen on the GPU.
 package sandbox
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -18,13 +17,12 @@ import (
 	"time"
 
 	"github.com/2SSK/screen-pilot/internal/run"
+	"github.com/2SSK/screen-pilot/internal/state"
+	"github.com/2SSK/screen-pilot/internal/sway"
 )
 
-// DefaultSize is the sandbox screen size.
-const DefaultSize = "1280x720"
-
-// socketDir holds X server sockets; lockDir their lock files.
-const socketDir, lockDir = "/tmp/.X11-unix", "/tmp"
+// DefaultSize is the headless screen size; a visible sandbox takes the size of its window.
+const DefaultSize = "1600x900"
 
 // ParseSize checks a WIDTHxHEIGHT screen size.
 func ParseSize(s string) error {
@@ -37,70 +35,88 @@ func ParseSize(s string) error {
 	return nil
 }
 
-// freeDisplay returns the first display from :10 with neither a socket nor a lock file.
-func freeDisplay(sockets, locks string) (string, error) {
-	for n := 10; n < 100; n++ {
-		_, serr := os.Stat(filepath.Join(sockets, "X"+strconv.Itoa(n)))
-		_, lerr := os.Stat(filepath.Join(locks, ".X"+strconv.Itoa(n)+"-lock"))
-		if errors.Is(serr, os.ErrNotExist) && errors.Is(lerr, os.ErrNotExist) {
-			return ":" + strconv.Itoa(n), nil
+// config is the nested sway's config: no borders, Xwayland on, and it reports its displays in dir/ready. A headless
+// output renders at 30 Hz: plenty for an agent, half the work of 60.
+func config(dir string, headless bool, size string) string {
+	c := "focus_follows_mouse no\nmouse_warping none\nxwayland force\ndefault_border none\ndefault_floating_border none\n"
+	if headless {
+		c += "output HEADLESS-1 mode " + size + "@30Hz\n"
+	}
+	return c + `exec sh -c 'printf "%s\n%s\n" "$WAYLAND_DISPLAY" "$DISPLAY" > "` + filepath.Join(dir, "ready") + `"'` + "\n"
+}
+
+// pick keeps only the named variables of base.
+func pick(base []string, keep ...string) []string {
+	var env []string
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		for _, want := range keep {
+			if k == want {
+				env = append(env, kv)
+			}
 		}
 	}
-	return "", errors.New("no free X display between :10 and :99")
+	return env
 }
 
-// ServerArgv starts the X server: a resizable Xephyr window that the desktop tiles like any other (its screen follows
-// the window's size), or an invisible Xvfb. Access needs the cookie in auth: no -ac, and no TCP.
-func ServerArgv(display, size string, headless bool, auth string) []string {
+// swayEnv starts the nested sway with a minimal environment. Visible: a client window of the user's compositor.
+// Headless: no connection to the desktop at all, and no input devices (it would otherwise grab the real ones).
+func swayEnv(base []string, dir string, headless bool) []string {
+	env := pick(base, "PATH", "HOME", "LANG", "XDG_RUNTIME_DIR")
+	env = append(env, "SWAYSOCK="+filepath.Join(dir, "sway.sock"))
 	if headless {
-		return []string{"Xvfb", display, "-screen", "0", size + "x24", "-auth", auth, "-nolisten", "tcp"}
+		return append(env, "WLR_BACKENDS=headless", "WLR_HEADLESS_OUTPUTS=1", "WLR_LIBINPUT_NO_DEVICES=1")
 	}
-	return []string{"Xephyr", display, "-screen", size, "-resizeable", "-auth", auth, "-nolisten", "tcp", "-no-host-grab",
-		"-title", "screen-pilot sandbox " + display}
+	return append(append(env, pick(base, "WAYLAND_DISPLAY")...), "WLR_BACKENDS=wayland", "WLR_WL_OUTPUTS=1")
 }
 
-// AuthFile is the sandbox's Xauthority file.
-func AuthFile(display string) string {
-	return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "screen-pilot", "xauth"+strings.TrimPrefix(display, ":"))
-}
-
-// Env is what screen-pilot's own tools (xdotool, import) run with to reach the sandbox.
-func Env(display string) []string {
-	return appEnv(run.HostEnv(), display, AuthFile(display))
-}
-
-// appEnv points an environment at the sandbox only: no Wayland, so toolkits (SDL, GTK) open X windows there.
-func appEnv(base []string, display, auth string) []string {
-	env := make([]string, 0, len(base)+3)
+// appEnv runs the app as an X11 client of the sandbox's Xwayland (the agent's clicks and keys go through Xwayland,
+// which works even on a headless seat with no pointer), with nothing pointing at the user's desktop.
+func appEnv(base []string, x string) []string {
+	env := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SDL_VIDEODRIVER":
+		case "DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "SDL_VIDEODRIVER", "GDK_BACKEND", "QT_QPA_PLATFORM":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "DISPLAY="+display, "XAUTHORITY="+auth, "SDL_VIDEODRIVER=x11")
+	return append(env, "DISPLAY="+x, "SDL_VIDEODRIVER=x11", "GDK_BACKEND=x11", "QT_QPA_PLATFORM=xcb")
 }
 
-func cookie() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+// toolEnv is base pointed at the sandbox: what swaymsg, grim and xdotool run with.
+func toolEnv(base []string, wayland, x, sock string) []string {
+	env := make([]string, 0, len(base)+3)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if k != "WAYLAND_DISPLAY" && k != "DISPLAY" && k != "SWAYSOCK" {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "WAYLAND_DISPLAY="+wayland, "DISPLAY="+x, "SWAYSOCK="+sock)
 }
 
-// Sandbox is a running X server with one app on it.
-type Sandbox struct {
-	Display   string
-	ServerPID int
-	Window    int64 // the app's X window
-	AppPID    int   // the process started (a launcher script may hand off to another)
-	Title     string
+// Tools returns the sway client and command runner that act inside the sandbox.
+func Tools(sb state.Sandbox) (sway.Client, run.Runner) {
+	r := run.Exec{Env: toolEnv(run.HostEnv(), sb.Wayland, sb.X, sb.Sock)}
+	return sway.Client{R: r, Sock: sb.Sock}, r
 }
 
-func start(argv, env []string) (int, error) {
+// readReady returns the nested sway's Wayland and X display names once it has written them.
+func readReady(dir string) (wayland, x string, ok bool) {
+	b, err := os.ReadFile(filepath.Join(dir, "ready"))
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if err != nil || len(lines) < 2 || lines[0] == "" || lines[1] == "" {
+		return "", "", false
+	}
+	return lines[0], lines[1], true
+}
+
+func start(argv, env []string, log *os.File) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives the CLI
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("start %s: %w", argv[0], err)
@@ -109,64 +125,98 @@ func start(argv, env []string) (int, error) {
 	return cmd.Process.Pid, nil
 }
 
-// Start launches an X server, then app on it, and waits up to wait for the app's window, which it then sizes to fill
-// the display (for Xephyr: whatever size the desktop gave its window) and focuses. On failure the server is stopped.
-func Start(ctx context.Context, size string, headless bool, app []string, wait time.Duration) (Sandbox, error) {
+// Started is a running sandbox and the app's window in it.
+type Started struct {
+	Sandbox state.Sandbox
+	Window  sway.Window
+}
+
+// Start launches a nested sway, then app in it, and waits up to wait for the app's window. On failure the nested sway
+// is stopped again.
+func Start(ctx context.Context, headless bool, size string, app []string, wait time.Duration) (Started, error) {
 	if err := ParseSize(size); err != nil {
-		return Sandbox{}, err
+		return Started{}, err
 	}
-	display, err := freeDisplay(socketDir, lockDir)
+	base := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "screen-pilot")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return Started{}, fmt.Errorf("create %s: %w", base, err)
+	}
+	dir, err := os.MkdirTemp(base, "sb-") // short: unix socket paths max 108 bytes
 	if err != nil {
-		return Sandbox{}, err
+		return Started{}, fmt.Errorf("sandbox dir: %w", err)
 	}
-	auth := AuthFile(display)
-	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
-		return Sandbox{}, fmt.Errorf("create %s: %w", filepath.Dir(auth), err)
+	if err := os.WriteFile(filepath.Join(dir, "sway.conf"), []byte(config(dir, headless, size)), 0o600); err != nil {
+		return Started{}, fmt.Errorf("write sandbox config: %w", err)
 	}
-	host := run.Exec{Env: run.HostEnv()}
-	if res, err := host.Run(ctx, []string{"xauth", "-f", auth, "add", display, ".", cookie()}, 5*time.Second); err != nil || res.Code != 0 {
-		return Sandbox{}, fmt.Errorf("xauth: %v %s", err, strings.TrimSpace(string(res.Stderr)))
+	log, err := os.Create(filepath.Join(dir, "sway.log"))
+	if err != nil {
+		return Started{}, fmt.Errorf("sandbox log: %w", err)
 	}
-	sb := Sandbox{Display: display}
-	if sb.ServerPID, err = start(ServerArgv(display, size, headless, auth), run.HostEnv()); err != nil {
-		return Sandbox{}, err
+	defer func() { _ = log.Close() }()
+	sb := state.Sandbox{Sock: filepath.Join(dir, "sway.sock"), Headless: headless}
+	launcher, err := start([]string{"dbus-run-session", "--", "sway", "-c", filepath.Join(dir, "sway.conf")}, swayEnv(os.Environ(), dir, headless), log)
+	if err != nil {
+		return Started{}, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			Stop(sb.ServerPID, display)
+			if sb.PID == 0 {
+				_ = syscall.Kill(launcher, syscall.SIGTERM)
+			}
+			Stop(sb)
 		}
 	}()
-	x := run.Exec{Env: Env(display)}
 	if err := poll(ctx, 10*time.Second, func() bool {
-		res, err := x.Run(ctx, []string{"xdotool", "getdisplaygeometry"}, 2*time.Second)
-		return err == nil && res.Code == 0
+		w, x, ready := readReady(dir)
+		sb.Wayland, sb.X = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), w), x
+		return ready
 	}); err != nil {
-		return Sandbox{}, fmt.Errorf("the X server on %s did not start: %w", display, err)
+		return Started{}, fmt.Errorf("the nested sway did not start (see %s): %w", log.Name(), err)
 	}
-	if sb.AppPID, err = start(app, appEnv(os.Environ(), display, auth)); err != nil {
-		return Sandbox{}, err
+	sb.PID = childPID(launcher, "sway")
+	sc, _ := Tools(sb)
+	pid, err := start(app, appEnv(os.Environ(), sb.X), log)
+	if err != nil {
+		return Started{}, err
 	}
+	var w sway.Window
 	if err := poll(ctx, wait, func() bool {
-		res, err := x.Run(ctx, []string{"xdotool", "search", "--onlyvisible", "--name", "."}, 2*time.Second)
-		ids := strings.Fields(string(res.Stdout))
-		if err != nil || res.Code != 0 || len(ids) == 0 {
+		ws, err := sc.Windows(ctx)
+		if err != nil {
 			return false
 		}
-		sb.Window, err = strconv.ParseInt(ids[len(ids)-1], 10, 64)
-		return err == nil
+		var found bool
+		w, found = sway.NewWindow(nil, ws, pid)
+		return found
 	}); err != nil {
-		return Sandbox{}, fmt.Errorf("%s opened no window on %s within %s", app[0], display, wait)
+		return Started{}, fmt.Errorf("%s opened no window within %s (see %s)", app[0], wait, log.Name())
 	}
-	wid := strconv.FormatInt(sb.Window, 10)
-	res, err := x.Run(ctx, []string{"xdotool", "windowmove", wid, "0", "0", "windowsize", wid, "100%", "100%",
-		"windowfocus", wid, "getwindowname", wid}, 5*time.Second)
-	if err != nil || res.Code != 0 {
-		return Sandbox{}, fmt.Errorf("set up the app window: %v %s", err, strings.TrimSpace(string(res.Stderr)))
-	}
-	sb.Title = strings.TrimSpace(string(res.Stdout))
 	ok = true
-	return sb, nil
+	return Started{Sandbox: sb, Window: w}, nil
+}
+
+// childPID finds the child of ppid named name (the sway under dbus-run-session), or 0.
+func childPID(ppid int, name string) int {
+	procs, _ := filepath.Glob("/proc/[0-9]*/stat")
+	for _, f := range procs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...
+		s := string(b)
+		open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || end < open {
+			continue
+		}
+		fields := strings.Fields(s[end+1:])
+		if s[open+1:end] == name && len(fields) > 1 && fields[1] == strconv.Itoa(ppid) {
+			pid, _ := strconv.Atoi(strings.TrimSpace(s[:open]))
+			return pid
+		}
+	}
+	return 0
 }
 
 func poll(ctx context.Context, limit time.Duration, done func() bool) error {
@@ -180,20 +230,38 @@ func poll(ctx context.Context, limit time.Duration, done func() bool) error {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("timed out after %s", limit)
+	return errors.New("timed out")
 }
 
-// Stop ends the sandbox X server (its apps lose their display and exit) and removes its cookie. A pid that no longer
-// runs Xephyr or Xvfb (reused by another process) is left alone.
-func Stop(serverPID int, display string) {
-	if isServer(fmt.Sprintf("/proc/%d/comm", serverPID)) {
-		_ = syscall.Kill(serverPID, syscall.SIGTERM)
+// Stop ends the nested sway (its apps lose their display and exit) and removes its directory. It asks sway to exit
+// over its socket; a pid that no longer runs sway (reused by another process) is never signalled.
+func Stop(sb state.Sandbox) {
+	if sb.Sock == "" {
+		return
 	}
-	_ = os.Remove(AuthFile(display))
+	_, _ = run.Exec{Env: run.HostEnv()}.Run(context.Background(), []string{"swaymsg", "-s", sb.Sock, "exit"}, 3*time.Second)
+	proc := fmt.Sprintf("/proc/%d/comm", sb.PID)
+	for range 20 {
+		if !isSway(proc) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if sb.PID > 0 && isSway(proc) {
+		_ = syscall.Kill(sb.PID, syscall.SIGTERM)
+	}
+	if dir := filepath.Dir(sb.Sock); ownDir(dir) {
+		_ = os.RemoveAll(dir)
+	}
 }
 
-func isServer(commFile string) bool {
+// ownDir reports whether dir is a sandbox directory this package made: $XDG_RUNTIME_DIR/screen-pilot/sb-*.
+func ownDir(dir string) bool {
+	base := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "screen-pilot")
+	return os.Getenv("XDG_RUNTIME_DIR") != "" && filepath.Dir(dir) == base && strings.HasPrefix(filepath.Base(dir), "sb-")
+}
+
+func isSway(commFile string) bool {
 	b, err := os.ReadFile(commFile)
-	comm := strings.TrimSpace(string(b))
-	return err == nil && (comm == "Xephyr" || comm == "Xvfb")
+	return err == nil && strings.TrimSpace(string(b)) == "sway"
 }

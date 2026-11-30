@@ -100,7 +100,7 @@ type Shot struct {
 type Pilot struct {
 	Sway    sway.Client
 	R       run.Runner
-	X       func(display string) run.Runner // runs commands against a sandbox's own X display
+	Nested  func(state.Sandbox) (sway.Client, run.Runner) // a sandbox's own nested sway and its environment
 	Log     *actlog.Log
 	LogErr  error
 	MaxEdge int
@@ -158,12 +158,9 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 	if !ok {
 		return t, sway.Window{}, nil, fail(ENoTarget, "no window attached; ask the user to run `screen-pilot attach`")
 	}
-	if t.Display != "" {
-		w, err := p.sandbox(ctx, t)
-		return t, w, nil, err
-	}
+	sc, _ := p.desk(t)
 	for attempt := 0; ; attempt++ {
-		ws, err := p.Sway.Windows(ctx)
+		ws, err := sc.Windows(ctx)
 		if err != nil {
 			return t, sway.Window{}, nil, err
 		}
@@ -177,7 +174,7 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 		if attempt == focusTries {
 			return t, sway.Window{}, nil, fail(EInternal, "could not focus the attached window")
 		}
-		if err := p.Sway.Focus(ctx, t.ID); err != nil {
+		if err := sc.Focus(ctx, t.ID); err != nil {
 			return t, sway.Window{}, nil, err
 		}
 		select {
@@ -188,54 +185,13 @@ func (p *Pilot) focus(ctx context.Context) (state.Target, sway.Window, []sway.Wi
 	}
 }
 
-// sandbox checks that the sandboxed app's window still exists and focuses it on the sandbox's own X display. The
-// user's desktop (sway focus, seat, keyboard) is never touched. The app is kept filling the display, which follows
-// the size of the sandbox window on the desktop, so the display is the app.
-// X window ids are not reused while the server runs, so the id alone identifies the app.
-func (p *Pilot) sandbox(ctx context.Context, t state.Target) (sway.Window, error) {
-	x := p.X(t.Display)
-	wid := strconv.FormatInt(t.ID, 10)
-	res, err := x.Run(ctx, []string{"xdotool", "getwindowname", wid, "getwindowgeometry", "--shell", wid,
-		"windowfocus", wid, "getdisplaygeometry"}, 3*time.Second)
-	if err != nil {
-		return sway.Window{}, err
+// desk returns where the target lives: the user's desktop, or a sandbox's own nested sway. In a sandbox every command
+// (swaymsg, grim, xdotool) talks to the nested compositor only, so the user's focus, pointer and keyboard stay theirs.
+func (p *Pilot) desk(t state.Target) (sway.Client, run.Runner) {
+	if t.Sandbox != nil {
+		return p.Nested(*t.Sandbox)
 	}
-	if res.Code != 0 {
-		return sway.Window{}, fail(ETargetGone, "the sandboxed app (%s) is gone; ask the user to start it again with `screen-pilot sandbox`", t.App)
-	}
-	lines := strings.Split(strings.TrimSpace(string(res.Stdout)), "\n")
-	var wd, ht int
-	if _, err := fmt.Sscanf(lines[len(lines)-1], "%d %d", &wd, &ht); err != nil || wd <= 0 || ht <= 0 {
-		return sway.Window{}, fail(EInternal, "cannot read the sandbox size: %q", res.Stdout)
-	}
-	geo := map[string]string{}
-	for _, l := range lines[1 : len(lines)-1] {
-		if k, v, ok := strings.Cut(l, "="); ok {
-			geo[k] = v
-		}
-	}
-	if geo["X"] != "0" || geo["Y"] != "0" || geo["WIDTH"] != strconv.Itoa(wd) || geo["HEIGHT"] != strconv.Itoa(ht) {
-		res, err := x.Run(ctx, []string{"xdotool", "windowmove", wid, "0", "0", "windowsize", wid, strconv.Itoa(wd), strconv.Itoa(ht)}, 3*time.Second)
-		if err != nil {
-			return sway.Window{}, err
-		}
-		if res.Code != 0 {
-			return sway.Window{}, fail(EInternal, "resize the sandboxed app: %s", strings.TrimSpace(string(res.Stderr)))
-		}
-	}
-	return sway.Window{ID: t.ID, PID: t.PID, App: t.App, Title: lines[0], Shell: sandboxShell,
-		Rect: sway.Rect{Width: wd, Height: ht}, Focused: true, Visible: true}, nil
-}
-
-// sandboxShell marks a window that lives in a sandbox X display.
-const sandboxShell = "sandbox"
-
-// on returns the runner for the target: the sandbox's display, or the user's desktop.
-func (p *Pilot) on(t state.Target) run.Runner {
-	if t.Display != "" {
-		return p.X(t.Display)
-	}
-	return p.R
+	return p.Sway, p.R
 }
 
 func brief(w sway.Window) map[string]any {
@@ -244,29 +200,26 @@ func brief(w sway.Window) map[string]any {
 }
 
 func (p *Pilot) capture(ctx context.Context, t state.Target, w sway.Window) (Reply, error) {
-	edge := float64(p.MaxEdge) / float64(max(w.Rect.Width, w.Rect.Height))
-	var argv []string
-	if w.Shell == sandboxShell {
-		scale := math.Min(1, edge)
-		size := fmt.Sprintf("%dx%d", int(math.Round(float64(w.Rect.Width)*scale)), int(math.Round(float64(w.Rect.Height)*scale)))
-		argv = []string{"import", "-window", "root", "-resize", size, "-quality", jpegQuality, "jpg:-"}
-	} else {
-		outScale, err := p.Sway.MaxScale(ctx)
-		if err != nil {
-			return Reply{}, err
-		}
-		geom := fmt.Sprintf("%d,%d %dx%d", w.Rect.X, w.Rect.Y, w.Rect.Width, w.Rect.Height)
-		argv = []string{"grim", "-g", geom, "-s", fmt.Sprintf("%.4f", math.Min(outScale, edge)), "-t", "jpeg", "-q", jpegQuality, "-"}
+	sc, r := p.desk(t)
+	outScale, err := sc.MaxScale(ctx)
+	if err != nil {
+		return Reply{}, err
 	}
-	res, err := p.on(t).Run(ctx, argv, 4*time.Second)
+	scale := math.Min(outScale, float64(p.MaxEdge)/float64(max(w.Rect.Width, w.Rect.Height)))
+	geom := fmt.Sprintf("%d,%d %dx%d", w.Rect.X, w.Rect.Y, w.Rect.Width, w.Rect.Height)
+	res, err := r.Run(ctx, []string{"grim", "-g", geom, "-s", fmt.Sprintf("%.4f", scale), "-t", "jpeg", "-q", jpegQuality, "-"}, 4*time.Second)
 	if errors.Is(err, run.ErrTimeout) {
+		if t.Sandbox != nil && !t.Sandbox.Headless {
+			return Reply{}, fail(ENotRendering, "the sandbox window is not visible, and a nested desktop only draws while shown; "+
+				"ask the user to show it (or to restart it with `screen-pilot sandbox --headless`)")
+		}
 		return Reply{}, fail(ENotRendering, "the screen produced no frame in 4 s (display off or locked?); ask the user")
 	}
 	if err != nil {
 		return Reply{}, err
 	}
 	if res.Code != 0 {
-		return Reply{}, fail(EInternal, "%s: %s", argv[0], strings.TrimSpace(string(res.Stderr)))
+		return Reply{}, fail(EInternal, "grim: %s", strings.TrimSpace(string(res.Stderr)))
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(res.Stdout))
 	if err != nil {
@@ -351,7 +304,7 @@ func (p *Pilot) click(ctx context.Context, x, y float64, button string, count, m
 	if !w.Rect.Contains(lx, ly) {
 		return fail(EBadArgument, "(%g, %g) is outside the screenshot", x, y)
 	}
-	if w.Shell == sandboxShell {
+	if t.Sandbox != nil { // a headless seat has no pointer: click through the nested Xwayland (the app is X11)
 		return p.sandboxClick(ctx, t, lx, ly, button, count, ms)
 	}
 	for _, o := range ws {
@@ -366,7 +319,7 @@ func (p *Pilot) click(ctx context.Context, x, y float64, button string, count, m
 	return p.Sway.Click(ctx, seat, lx, ly, button, count, time.Duration(ms)*time.Millisecond)
 }
 
-// sandboxClick clicks with the sandbox display's own pointer.
+// sandboxClick clicks with the nested Xwayland's own pointer (XTEST), never the user's.
 func (p *Pilot) sandboxClick(ctx context.Context, t state.Target, x, y int, button string, count, ms int) error {
 	b := strings.TrimPrefix(sway.Button[button], "button")
 	argv := []string{"xdotool", "mousemove", strconv.Itoa(x), strconv.Itoa(y)}
@@ -376,7 +329,8 @@ func (p *Pilot) sandboxClick(ctx context.Context, t state.Target, x, y int, butt
 		}
 		argv = append(argv, "mousedown", b, "sleep", fmt.Sprintf("%.3f", float64(ms)/1000), "mouseup", b)
 	}
-	res, err := p.on(t).Run(ctx, argv, 10*time.Second)
+	_, r := p.desk(t)
+	res, err := r.Run(ctx, argv, 10*time.Second)
 	if err != nil {
 		return err
 	}
@@ -400,7 +354,8 @@ func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, 
 	if err != nil {
 		return fail(EBadArgument, "%v", err)
 	}
-	res, err := p.on(t).Run(ctx, a, 10*time.Second+time.Duration(len(a[len(a)-1]))*30*time.Millisecond)
+	_, r := p.desk(t)
+	res, err := r.Run(ctx, a, 10*time.Second+time.Duration(len(a[len(a)-1]))*30*time.Millisecond)
 	if err != nil {
 		return err
 	}
