@@ -244,70 +244,88 @@ func (p *Pilot) Screenshot(ctx context.Context) (Reply, error) {
 func (p *Pilot) Click(ctx context.Context, x, y float64, button string, count, hold int) (Reply, error) {
 	args := map[string]any{"x": x, "y": y, "button": button, "count": count, "hold_ms": hold}
 	return p.do(ctx, "click", args, func(ctx context.Context) (Reply, error) {
-		if _, ok := sway.Button[button]; !ok || count < 1 || count > 3 {
-			return Reply{}, fail(EBadArgument, "button must be left|right|middle and count 1..3")
-		}
-		ms, err := holdMS(hold)
-		if err != nil {
-			return Reply{}, fail(EBadArgument, "%v", err)
-		}
-		t, w, ws, err := p.focus(ctx)
+		ms, err := checkClick(button, count, hold)
 		if err != nil {
 			return Reply{}, err
 		}
-		if p.last == nil || p.last.WinID != w.ID || p.last.Rect != w.Rect {
-			return Reply{}, fail(EStale, "take a screenshot first: the window changed or was never captured")
-		}
-		lx := w.Rect.X + int(math.Round(x/p.last.Scale))
-		ly := w.Rect.Y + int(math.Round(y/p.last.Scale))
-		if !w.Rect.Contains(lx, ly) {
-			return Reply{}, fail(EBadArgument, "(%g, %g) is outside the screenshot", x, y)
-		}
-		for _, o := range ws {
-			if o.Floating && o.Visible && o.PID != t.PID && o.Rect.Contains(lx, ly) {
-				return Reply{}, fail(EOccluded, "another app (%s) covers that point; ask the user to move it", o.App)
-			}
-		}
-		seat, err := p.Sway.Seat(ctx)
-		if err != nil {
-			return Reply{}, err
-		}
-		if err := p.Sway.Click(ctx, seat, lx, ly, button, count, time.Duration(ms)*time.Millisecond); err != nil {
+		if err := p.click(ctx, x, y, button, count, ms); err != nil {
 			return Reply{}, err
 		}
 		return p.after(ctx, map[string]any{"clicked": []float64{x, y}})
 	})
 }
 
-func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, error), secretGuard bool, result map[string]any) (Reply, error) {
+// checkClick validates click arguments and returns the hold in ms.
+func checkClick(button string, count, hold int) (int, error) {
+	if _, ok := sway.Button[button]; !ok || count < 1 || count > 3 {
+		return 0, fail(EBadArgument, "button must be left|right|middle and count 1..3")
+	}
+	ms, err := holdMS(hold)
+	if err != nil {
+		return 0, fail(EBadArgument, "%v", err)
+	}
+	return ms, nil
+}
+
+// click clicks at (x, y) of the latest screenshot after the focus, freshness and occlusion checks.
+func (p *Pilot) click(ctx context.Context, x, y float64, button string, count, ms int) error {
+	t, w, ws, err := p.focus(ctx)
+	if err != nil {
+		return err
+	}
+	if p.last == nil || p.last.WinID != w.ID || p.last.Rect != w.Rect {
+		return fail(EStale, "take a screenshot first: the window changed or was never captured")
+	}
+	lx := w.Rect.X + int(math.Round(x/p.last.Scale))
+	ly := w.Rect.Y + int(math.Round(y/p.last.Scale))
+	if !w.Rect.Contains(lx, ly) {
+		return fail(EBadArgument, "(%g, %g) is outside the screenshot", x, y)
+	}
+	for _, o := range ws {
+		if o.Floating && o.Visible && o.PID != t.PID && o.Rect.Contains(lx, ly) {
+			return fail(EOccluded, "another app (%s) covers that point; ask the user to move it", o.App)
+		}
+	}
+	seat, err := p.Sway.Seat(ctx)
+	if err != nil {
+		return err
+	}
+	return p.Sway.Click(ctx, seat, lx, ly, button, count, time.Duration(ms)*time.Millisecond)
+}
+
+// keyboard focuses the app, applies the secret guard and runs a wtype/xdotool argv.
+func (p *Pilot) keyboard(ctx context.Context, argv func(sway.Window) ([]string, error), secretGuard bool) error {
 	_, w, _, err := p.focus(ctx)
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
 	if secretGuard && LoginRE.MatchString(w.Title) {
-		return Reply{}, fail(ESecret, "the window looks like a login or secret screen (%q); ask the user to do this step, "+
+		return fail(ESecret, "the window looks like a login or secret screen (%q); ask the user to do this step, "+
 			"or retry with not_secret=true only for a visible non-secret field such as a username", w.Title)
 	}
 	a, err := argv(w)
 	if err != nil {
-		return Reply{}, fail(EBadArgument, "%v", err)
+		return fail(EBadArgument, "%v", err)
 	}
 	res, err := p.R.Run(ctx, a, 10*time.Second+time.Duration(len(a[len(a)-1]))*30*time.Millisecond)
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
 	if res.Code != 0 {
-		return Reply{}, fail(EInternal, "%s: %s", a[0], strings.TrimSpace(string(res.Stderr)))
+		return fail(EInternal, "%s: %s", a[0], strings.TrimSpace(string(res.Stderr)))
 	}
-	return p.after(ctx, result)
+	return nil
 }
 
 // Type types text into the attached app's focused field.
 func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, error) {
 	args := map[string]any{"text": actlog.Mask(text), "not_secret": notSecret}
 	return p.do(ctx, "type", args, func(ctx context.Context) (Reply, error) {
-		return p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.TextArgv(text, w.XWayland()) },
-			!notSecret, map[string]any{"typed_chars": len([]rune(text))})
+		err := p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.TextArgv(text, w.XWayland()) }, !notSecret)
+		if err != nil {
+			return Reply{}, err
+		}
+		return p.after(ctx, map[string]any{"typed_chars": len([]rune(text))})
 	})
 }
 
@@ -315,16 +333,141 @@ func (p *Pilot) Type(ctx context.Context, text string, notSecret bool) (Reply, e
 // Paste chords count as typing a secret.
 func (p *Pilot) Key(ctx context.Context, chord string, hold int) (Reply, error) {
 	return p.do(ctx, "key", map[string]any{"chord": chord, "hold_ms": hold}, func(ctx context.Context) (Reply, error) {
-		return p.keyboard(ctx, func(w sway.Window) ([]string, error) {
-			ms, err := holdMS(hold)
-			if err != nil {
-				return nil, err
+		c, ms, err := checkKey(chord, hold)
+		if err != nil {
+			return Reply{}, err
+		}
+		if err := p.press(ctx, chord, c, ms); err != nil {
+			return Reply{}, err
+		}
+		return p.after(ctx, map[string]any{"key": chord})
+	})
+}
+
+// checkKey parses a chord and validates its hold.
+func checkKey(chord string, hold int) (keys.Chord, int, error) {
+	ms, err := holdMS(hold)
+	if err != nil {
+		return keys.Chord{}, 0, fail(EBadArgument, "%v", err)
+	}
+	c, err := keys.Parse(chord)
+	if err != nil {
+		return keys.Chord{}, 0, fail(EBadArgument, "%v", err)
+	}
+	return c, ms, nil
+}
+
+// press holds a parsed chord for ms; paste chords are refused on login screens.
+func (p *Pilot) press(ctx context.Context, chord string, c keys.Chord, ms int) error {
+	return p.keyboard(ctx, func(w sway.Window) ([]string, error) { return keys.ChordArgv(c, w.XWayland(), ms), nil },
+		PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")))
+}
+
+// MaxSteps caps the steps in one batch, and MaxBatchMS the time its holds and waits add up to.
+const (
+	MaxSteps   = 30
+	MaxBatchMS = 30000
+)
+
+// Step is one batch action: exactly one of Key, Click or WaitMS.
+type Step struct {
+	Key    string    `json:"key,omitempty" jsonschema:"key or chord to press, as in the key tool (e.g. w, c, w+d, escape)"`
+	Click  []float64 `json:"click,omitempty" jsonschema:"[x, y] to click, in pixels of the latest screenshot"`
+	Button string    `json:"button,omitempty" jsonschema:"for click: left (default), right or middle"`
+	Count  int       `json:"count,omitempty" jsonschema:"for click: 1 (default), 2 or 3"`
+	HoldMS int       `json:"hold_ms,omitempty" jsonschema:"for key or click: hold this many ms (0..5000); 0 = a 60 ms tap"`
+	WaitMS int       `json:"wait_ms,omitempty" jsonschema:"wait this many ms (1..5000), e.g. for an animation or menu"`
+}
+
+// plan is a validated step.
+type plan struct {
+	step  Step
+	chord keys.Chord
+	ms    int // hold or wait
+	cost  int // time the step takes: ms per click times count
+}
+
+func checkSteps(steps []Step) ([]plan, error) {
+	if len(steps) == 0 || len(steps) > MaxSteps {
+		return nil, fail(EBadArgument, "a batch has 1..%d steps", MaxSteps)
+	}
+	plans := make([]plan, len(steps))
+	total := 0
+	for i, s := range steps {
+		n := 0
+		for _, set := range []bool{s.Key != "", s.Click != nil, s.WaitMS != 0} {
+			if set {
+				n++
 			}
-			c, err := keys.Parse(chord)
-			if err != nil {
-				return nil, err
+		}
+		if n != 1 {
+			return nil, fail(EBadArgument, "step %d: give exactly one of key, click or wait_ms", i+1)
+		}
+		pl := plan{step: s}
+		var err error
+		switch {
+		case s.Key != "":
+			pl.chord, pl.ms, err = checkKey(s.Key, s.HoldMS)
+		case s.Click != nil:
+			if len(s.Click) != 2 {
+				err = fail(EBadArgument, "click is [x, y]")
+				break
 			}
-			return keys.ChordArgv(c, w.XWayland(), ms), nil
-		}, PasteRE.MatchString(strings.ReplaceAll(chord, " ", "")), map[string]any{"key": chord})
+			if pl.step.Button == "" {
+				pl.step.Button = "left"
+			}
+			if pl.step.Count == 0 {
+				pl.step.Count = 1
+			}
+			pl.ms, err = checkClick(pl.step.Button, pl.step.Count, s.HoldMS)
+		default:
+			if s.WaitMS < 1 || s.WaitMS > MaxHoldMS {
+				err = fail(EBadArgument, "wait_ms must be 1..%d", MaxHoldMS)
+			}
+			pl.ms = s.WaitMS
+		}
+		if err != nil {
+			return nil, fail(EBadArgument, "step %d: %v", i+1, strings.TrimPrefix(err.Error(), string(EBadArgument)+": "))
+		}
+		pl.cost = pl.ms * max(pl.step.Count, 1)
+		total += pl.cost
+		plans[i] = pl
+	}
+	if total > MaxBatchMS {
+		return nil, fail(EBadArgument, "the holds and waits add up to %d ms; a batch may take at most %d", total, MaxBatchMS)
+	}
+	return plans, nil
+}
+
+// Batch runs steps back to back (all validated first), stops at the first failure, and returns one screenshot.
+func (p *Pilot) Batch(ctx context.Context, steps []Step) (Reply, error) {
+	return p.do(ctx, "batch", map[string]any{"steps": steps}, func(ctx context.Context) (Reply, error) {
+		plans, err := checkSteps(steps)
+		if err != nil {
+			return Reply{}, err
+		}
+		for i, pl := range plans {
+			s := pl.step
+			switch {
+			case s.Key != "":
+				err = p.press(ctx, s.Key, pl.chord, pl.ms)
+			case s.Click != nil:
+				err = p.click(ctx, s.Click[0], s.Click[1], s.Button, s.Count, pl.ms)
+			default:
+				select {
+				case <-ctx.Done():
+					err = ctx.Err()
+				case <-time.After(time.Duration(pl.ms) * time.Millisecond):
+				}
+			}
+			if err != nil {
+				var pe *Error
+				if !errors.As(err, &pe) {
+					pe = classify(err)
+				}
+				return Reply{}, fail(pe.Code, "step %d of %d: %s (steps before it ran)", i+1, len(plans), pe.Msg)
+			}
+		}
+		return p.after(ctx, map[string]any{"steps_done": len(plans)})
 	})
 }

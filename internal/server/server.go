@@ -14,7 +14,8 @@ import (
 // Instructions are sent to the client once.
 const Instructions = `You operate ONE window on the user's sway desktop that the user attached with ` +
 	"`screen-pilot attach`" + ` (plus its own dialogs). You see only that window.
-Every action focuses that app first. Loop: screenshot -> decide -> one action -> read the returned screenshot.
+Every action focuses that app first. Loop: screenshot -> decide -> act -> read the returned screenshot.
+Use batch to run several keys/clicks/waits in one call when you know the next moves (games, menus you know).
 Coordinates are pixels of the latest screenshot. The user shares this mouse and keyboard: keep actions few.
 Never type or paste passwords, tokens or payment data: ask the user in chat to do that step, then continue.
 On E_NO_TARGET or E_TARGET_GONE ask the user to run ` + "`screen-pilot attach`" + ` (they may have detached on purpose).`
@@ -61,6 +62,11 @@ type KeyIn struct {
 	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the keys down this many ms (0..5000), e.g. to walk in a game; 0 = a 60 ms tap"`
 }
 
+// BatchIn is the batch tool input.
+type BatchIn struct {
+	Steps []pilot.Step `json:"steps" jsonschema:"1..30 steps run in order; each has exactly one of key, click or wait_ms"`
+}
+
 // New builds the MCP server.
 func New(p *pilot.Pilot, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "screen-pilot", Version: version},
@@ -91,6 +97,13 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 		Description: "Press a key or chord in the attached app; hold_ms holds it (walking in games), w+d holds several keys at once. Paste chords are refused on login screens. Returns a screenshot."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
 			return reply(p.Key(ctx, in.Chord, in.HoldMS))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "batch",
+		Description: "Run several key presses, clicks and waits back to back in the attached app, then return ONE screenshot. " +
+			"All steps are checked first; it stops at the first failing step. Clicks use the latest screenshot's pixels. " +
+			"Holds and waits may add up to 30 s. Use it for known sequences, e.g. walking a route or using a tool repeatedly."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.CallToolResult, any, error) {
+			return reply(p.Batch(ctx, in.Steps))
 		})
 	return s
 }

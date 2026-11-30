@@ -152,6 +152,11 @@ func TestDriveRealApps(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, logFile, "text hello é→ okab")
+			// A batch runs its steps in order and returns one screenshot.
+			if rep, err := p.Batch(ctx, []pilot.Step{{Key: "c"}, {WaitMS: 50}, {Key: "d", HoldMS: 100}}); err != nil || rep.PNG == nil {
+				t.Fatalf("batch: %v", err)
+			}
+			waitFor(t, logFile, "text hello é→ okabcd")
 			clear := "ctrl+a"
 			if app == "tk" {
 				clear = "shift+home"

@@ -9,7 +9,7 @@ dialogs). You choose the window; `detach` stops the agent instantly. Go, one sta
 
 ```
 you:    screen-pilot launch -- CMD   |   screen-pilot attach [NAME] (by app/title, else click)   →  target.json
-agent:  screenshot → decide → click / type / key → (returned screenshot) → …
+agent:  screenshot → decide → click / type / key / batch → (returned screenshot) → …
 you:    screen-pilot detach  (kill switch, bind it to a key)
 ```
 
@@ -19,6 +19,7 @@ you:    screen-pilot detach  (kill switch, bind it to a key)
 | `click x y [button] [count] [hold_ms]` | pixels of the latest screenshot → layout coords; `swaymsg seat … cursor set/press/release`, button held 60 ms (or `hold_ms` ≤ 5000) |
 | `type text [not_secret]` | `wtype` (Wayland) or `xdotool` (Xwayland); ≤ 2000 chars |
 | `key chord [hold_ms]` | e.g. `ctrl+s`, `enter`, `alt+f4`, `page_down` (`_`/`-` in names are ignored); `w+d` holds several keys together; held 60 ms, or `hold_ms` (≤ 5000), e.g. to walk in a game |
+| `batch steps` | 1–30 steps, each one `key` (+`hold_ms`), `click [x,y]` (+`button`, `count`, `hold_ms`) or `wait_ms`; all validated first, run back to back, stop at the first failing step (`step N of M` in the error), one screenshot at the end; holds and waits ≤ 30 s in total |
 
 Every action focuses the attached app first (up to 3 tries, 0/50/100 ms apart), then returns a fresh screenshot.
 
@@ -64,6 +65,8 @@ Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, g
   geometry, map a grim timeout to `E_NOT_RENDERING`, keep the test window floating and sticky.
 - Games (Stardew Valley via Xwayland) poll input once per frame and drop a press released in the same frame
   → every key tap and click is held 60 ms; an Xwayland game can also take a moment to accept focus → focus is retried.
+- Each look-act round-trip costs seconds; a game clock keeps running meanwhile → `batch` runs known sequences
+  (a walking route, repeated tool use) in one call.
 - Window borders change sizes → never assume sizes; read rects from the tree and the scale from the PNG.
 
 ## Next (only if needed)

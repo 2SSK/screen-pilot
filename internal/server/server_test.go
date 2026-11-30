@@ -48,7 +48,7 @@ func TestToolsOverMCP(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	if want := []string{"click", "key", "screenshot", "type"}; !slices.Equal(names, want) {
+	if want := []string{"batch", "click", "key", "screenshot", "type"}; !slices.Equal(names, want) {
 		t.Fatalf("tools = %v", names)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "screenshot", Arguments: map[string]any{}})

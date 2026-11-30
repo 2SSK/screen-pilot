@@ -61,7 +61,7 @@ args = ["serve"]
 
 ## Use
 
-The agent gets four tools: `screenshot`, `click`, `type` and `key`. Each one focuses the attached window, acts, and
+The agent gets five tools: `screenshot`, `click`, `type`, `key` and `batch` (several keys/clicks/waits in one call). Each one focuses the attached window, acts, and
 returns a fresh screenshot, so the agent works in a look → act → look loop on that one window only.
 
 Kill switch: `screen-pilot detach`

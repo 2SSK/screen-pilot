@@ -345,3 +345,100 @@ func TestFocusRetriesWhenItIsSlowToStick(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBatchRunsStepsInOrderWithOneScreenshot(t *testing.T) {
+	p, f := setup(t, true, false, "Save")
+	ctx := context.Background()
+	if _, err := p.Screenshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	start := time.Now()
+	rep, err := p.Batch(ctx, []Step{
+		{Key: "w", HoldMS: 100},
+		{Click: []float64{40, 30}, Button: "right"},
+		{WaitMS: 50},
+		{Key: "w+d"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// key holds happen inside wtype (faked here); the click hold and the wait sleep in process
+	if d := time.Since(start); d < (TapMS+50)*time.Millisecond {
+		t.Fatalf("batch too fast: %v", d)
+	}
+	var order []string
+	grims := 0
+	for _, c := range f.calls {
+		switch {
+		case c[0] == "wtype":
+			order = append(order, "key "+c[4])
+		case slices.Contains(c, "press"):
+			order = append(order, "click "+c[len(c)-1])
+		case c[0] == "grim":
+			grims++
+		}
+	}
+	if !slices.Equal(order, []string{"key w", "click button3", "key w"}) || grims != 1 {
+		t.Fatalf("order %v, %d screenshots", order, grims)
+	}
+	if rep.PNG == nil || rep.Result["steps_done"] != 4 {
+		t.Fatalf("reply %v", rep.Result)
+	}
+}
+
+func TestBatchValidatesAllStepsBeforeActing(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps []Step
+	}{
+		{"empty", nil},
+		{"too many", make([]Step, MaxSteps+1)},
+		{"no action", []Step{{}}},
+		{"two actions", []Step{{Key: "w", WaitMS: 10}}},
+		{"bad chord", []Step{{Key: "w"}, {Key: "hyper+x"}}},
+		{"bad click", []Step{{Click: []float64{1}}}},
+		{"bad button", []Step{{Click: []float64{1, 1}, Button: "back"}}},
+		{"bad hold", []Step{{Key: "w", HoldMS: MaxHoldMS + 1}}},
+		{"too long", []Step{{Key: "w", HoldMS: 5000}, {Key: "w", HoldMS: 5000}, {Key: "w", HoldMS: 5000},
+			{Key: "w", HoldMS: 5000}, {Key: "w", HoldMS: 5000}, {Key: "w", HoldMS: 5000}, {WaitMS: 5000}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, f := setup(t, true, false, "Save")
+			if _, err := p.Screenshot(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			f.calls = nil
+			if _, err := p.Batch(context.Background(), tc.steps); code(err) != EBadArgument {
+				t.Fatalf("want EBadArgument, got %v", err)
+			}
+			if slices.ContainsFunc(f.calls, func(c []string) bool { return c[0] == "wtype" || slices.Contains(c, "press") }) {
+				t.Fatalf("acted before validating: %v", f.calls)
+			}
+		})
+	}
+}
+
+func TestBatchStopsAtTheFailingStep(t *testing.T) {
+	p, f := setup(t, true, false, "Save")
+	ctx := context.Background()
+	if _, err := p.Screenshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	_, err := p.Batch(ctx, []Step{{Key: "a"}, {Click: []float64{450, 300}}, {Key: "b"}}) // click is covered by window 11
+	if code(err) != EOccluded || !strings.Contains(err.Error(), "step 2") {
+		t.Fatalf("want EOccluded at step 2, got %v", err)
+	}
+	if slices.ContainsFunc(f.calls, func(c []string) bool { return c[0] == "wtype" && c[4] == "b" }) {
+		t.Fatal("ran a step after the failure")
+	}
+}
+
+func TestBatchGuardsPasteOnLoginScreens(t *testing.T) {
+	p, _ := setup(t, false, true, "Sign in")
+	if _, err := p.Batch(context.Background(), []Step{{Key: "ctrl+v"}}); code(err) != ESecret {
+		t.Fatalf("want ESecret, got %v", err)
+	}
+}
