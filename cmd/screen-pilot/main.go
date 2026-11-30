@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,7 +37,9 @@ var version = "dev"
 const usage = `screen-pilot: let an AI agent operate one window you choose on your sway desktop.
 
   screen-pilot launch -- CMD...  start an app and attach to its new window
-  screen-pilot attach [--id N]   pick the window the agent may use (click it), or give a container id
+  screen-pilot attach [NAME]     pick the window the agent may use: by app name or title (e.g. stardew), else click it
+  screen-pilot attach --id N     attach by container id (see windows)
+  screen-pilot windows           list windows on every workspace: id, app, title
   screen-pilot detach            stop the agent: no window attached, every action refused (bind to a key)
   screen-pilot status            attached window, log file, missing dependencies
   screen-pilot serve             MCP server on stdio (started by the agent client)
@@ -63,6 +67,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return launch(ctx, args)
 	case "attach":
 		return attach(ctx, args)
+	case "windows":
+		return windows(ctx)
 	case "detach":
 		return state.ClearTarget()
 	case "status":
@@ -98,9 +104,12 @@ func save(w sway.Window, verb string) error {
 
 func attach(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
-	id := fs.Int64("id", 0, "container id (see `swaymsg -t get_tree`)")
+	id := fs.Int64("id", 0, "container id (see `screen-pilot windows`)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 && *id != 0 {
+		return errors.New("give a NAME or --id, not both")
 	}
 	sc, _, err := client(ctx)
 	if err != nil {
@@ -110,7 +119,20 @@ func attach(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *id == 0 {
+	switch {
+	case fs.NArg() > 0:
+		name := strings.Join(fs.Args(), " ")
+		m := sway.Match(ws, name)
+		if len(m) != 1 {
+			var list bytes.Buffer
+			printWindows(&list, m)
+			if len(m) == 0 {
+				return fmt.Errorf("no window matches %q; see `screen-pilot windows`", name)
+			}
+			return fmt.Errorf("%d windows match %q; be more specific or use --id:\n%s", len(m), name, list.String())
+		}
+		*id = m[0].ID
+	case *id == 0:
 		if *id, err = pick(ctx, ws); err != nil {
 			return err
 		}
@@ -120,6 +142,28 @@ func attach(ctx context.Context, args []string) error {
 		return fmt.Errorf("no window with id %d", *id)
 	}
 	return save(w, "attached")
+}
+
+func windows(ctx context.Context) error {
+	sc, _, err := client(ctx)
+	if err != nil {
+		return err
+	}
+	ws, err := sc.Windows(ctx)
+	if err != nil {
+		return err
+	}
+	printWindows(os.Stdout, ws)
+	return nil
+}
+
+func printWindows(out io.Writer, ws []sway.Window) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "ID\tAPP\tTITLE")
+	for _, w := range ws {
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\n", w.ID, w.App, w.Title)
+	}
+	_ = tw.Flush()
 }
 
 // pick lets you click a visible window with slurp; the box label is the container id.

@@ -134,6 +134,27 @@ func ByID(ws []Window, id int64) (Window, bool) {
 	return Window{}, false
 }
 
+// Match finds windows by name, ignoring case: those whose app name contains q, else those whose title does.
+func Match(ws []Window, q string) []Window {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return nil
+	}
+	var byApp, byTitle []Window
+	for _, w := range ws {
+		switch {
+		case strings.Contains(strings.ToLower(w.App), q):
+			byApp = append(byApp, w)
+		case strings.Contains(strings.ToLower(w.Title), q):
+			byTitle = append(byTitle, w)
+		}
+	}
+	if len(byApp) > 0 {
+		return byApp
+	}
+	return byTitle
+}
+
 // NewWindow picks the window that appeared since before: the one owned by pid if any (pid > 0), else a
 // focused new window, else any new window. Single-instance apps (e.g. a browser already running) open
 // their window from another process, hence the fallbacks.

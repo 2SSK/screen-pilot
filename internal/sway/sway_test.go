@@ -113,3 +113,37 @@ func TestNewWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestMatch(t *testing.T) {
+	ws := []Window{
+		{ID: 24, App: "Stardew Valley", Title: "Stardew Valley"},
+		{ID: 33, App: "kitty", Title: "stardew notes"},
+		{ID: 40, App: "firefox", Title: "Docs"},
+		{ID: 41, App: "firefox", Title: "Mail"},
+	}
+	ids := func(ws []Window) []int64 {
+		var out []int64
+		for _, w := range ws {
+			out = append(out, w.ID)
+		}
+		return out
+	}
+	tests := []struct {
+		q    string
+		want []int64
+	}{
+		{"stardew", []int64{24}},     // an app-name match beats a title match
+		{"NOTES", []int64{33}},       // falls back to titles, any case
+		{"firefox", []int64{40, 41}}, // ambiguous: the caller lists them
+		{"mail", []int64{41}},
+		{"gimp", nil},
+		{"  ", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.q, func(t *testing.T) {
+			if got := ids(Match(ws, tc.q)); !slices.Equal(got, tc.want) {
+				t.Fatalf("Match(%q) = %v, want %v", tc.q, got, tc.want)
+			}
+		})
+	}
+}

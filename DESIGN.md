@@ -8,7 +8,7 @@ dialogs). You choose the window; `detach` stops the agent instantly. Go, one sta
 ## Flow
 
 ```
-you:    screen-pilot launch -- CMD   |   screen-pilot attach (click a window)   →  target.json
+you:    screen-pilot launch -- CMD   |   screen-pilot attach [NAME] (by app/title, else click)   →  target.json
 agent:  screenshot → decide → click / type / key → (returned screenshot) → …
 you:    screen-pilot detach  (kill switch, bind it to a key)
 ```
@@ -42,7 +42,7 @@ covering a click. Each look-act step takes ~0.5–1 s, so fast real-time games a
 
 | Package | Owns |
 |---|---|
-| `cmd/screen-pilot` | CLI: launch, attach, detach, status, serve |
+| `cmd/screen-pilot` | CLI: launch, attach, windows, detach, status, serve |
 | `internal/run` | shell-free command runner, forbidden binaries |
 | `internal/sway` | window tree, focus, seat cursor click, new-window lookup |
 | `internal/keys` | chord parsing, wtype/xdotool argv |

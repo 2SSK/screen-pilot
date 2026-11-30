@@ -13,7 +13,7 @@ That installs the latest release to `~/.local/bin` (or build from source: `make 
 (below), hand it a window, and ask, e.g. "use screen-pilot to open sskbtw.xyz and summarize it":
 
 ```
-screen-pilot launch -- firefox            # start an app and attach it, or: screen-pilot attach (click a window)
+screen-pilot launch -- firefox            # start an app and attach it, or: screen-pilot attach firefox (by name), or attach (click a window)
 ```
 
 ## Connect an agent
@@ -70,7 +70,7 @@ Kill switch: `screen-pilot detach`
 
 | Agent tools | `screenshot` · `click` · `type` · `key` (optionally held) |
 |---|---|
-| **Your commands** | `launch -- CMD` · `attach [--id N]` · `detach` · `status` |
+| **Your commands** | `launch -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach` · `status` |
 | **Needs** | sway, grim, slurp, wtype, xdotool |
 | **Build** | `make build` · `make test` · `make lint` · `make test-integration` · `make cover` · `scripts/record-demo.sh` |
 
