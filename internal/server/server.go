@@ -18,7 +18,9 @@ Every action focuses that app first. Loop: screenshot -> decide -> act -> read t
 Use batch to run several keys/clicks/waits in one call when you know the next moves (games, menus you know).
 Coordinates are pixels of the latest screenshot. The user shares this mouse and keyboard: keep actions few.
 Never type or paste passwords, tokens or payment data: ask the user in chat to do that step, then continue.
-On E_NO_TARGET or E_TARGET_GONE ask the user to run ` + "`screen-pilot attach`" + ` (they may have detached on purpose).`
+On E_NO_TARGET or E_TARGET_GONE ask the user to run ` + "`screen-pilot attach`" + ` (they may have detached on purpose).
+To film what you do (a demo), call record_start before the steps and record_stop after: you get a GIF or MP4 of the
+attached window only, saved in ~/Videos/screen-pilot. status says what is attached and whether a recording runs.`
 
 func reply(r pilot.Reply, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
@@ -67,6 +69,12 @@ type BatchIn struct {
 	Steps []pilot.Step `json:"steps" jsonschema:"1..30 steps run in order; each has exactly one of key, click or wait_ms"`
 }
 
+// RecordStartIn is the record_start tool input.
+type RecordStartIn struct {
+	File  string  `json:"file,omitempty" jsonschema:"file name ending in .gif or .mp4, e.g. demo.gif; saved in ~/Videos/screen-pilot, never overwrites; default: a timestamped .gif"`
+	Speed float64 `json:"speed,omitempty" jsonschema:"playback speed, e.g. 2 plays twice as fast; default 1"`
+}
+
 // New builds the MCP server.
 func New(p *pilot.Pilot, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "screen-pilot", Version: version},
@@ -104,6 +112,24 @@ func New(p *pilot.Pilot, version string) *mcp.Server {
 			"Holds and waits may add up to 30 s. Use it for known sequences, e.g. walking a route or using a tool repeatedly."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.CallToolResult, any, error) {
 			return reply(p.Batch(ctx, in.Steps))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "record_start",
+		Description: "Start filming the attached window (only it) in the background; returns at once. Do your steps, then " +
+			"call record_stop for the file: a GIF or MP4 with rounded corners and a shadow on a background. It also stops " +
+			"if the user detaches, the window closes or leaves the screen, or after 5 minutes."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in RecordStartIn) (*mcp.CallToolResult, any, error) {
+			return reply(p.RecordStartAs(ctx, in.File, in.Speed))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "record_stop",
+		Description: "Stop the recording and write the file; returns its path, size, length and why it stopped. " +
+			"Also collects a recording that already stopped by itself."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.CallToolResult, any, error) {
+			return reply(p.RecordStop(ctx))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "status",
+		Description: "What is attached (app, title, size, sandbox or desktop), whether it is still open, and any recording in progress. Changes nothing."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.CallToolResult, any, error) {
+			return reply(p.Status(ctx))
 		})
 	return s
 }

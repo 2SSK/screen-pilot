@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -56,30 +55,40 @@ func sdRoundRect(x, y float64, r image.Rectangle, radius float64) float64 {
 	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - radius
 }
 
-// Mask is the window's alpha: opaque inside a rounded rectangle, anti-aliased at the edge.
+// Mask is the window's alpha: opaque inside a rounded rectangle, anti-aliased at the edge. Only the four corner
+// squares need the distance test; everything else is opaque.
 func Mask(w, h, radius int) *image.Gray {
 	m := image.NewGray(image.Rect(0, 0, w, h))
+	for i := range m.Pix {
+		m.Pix[i] = 255
+	}
 	r := m.Bounds()
-	for y := range h {
-		for x := range w {
-			a := math.Min(math.Max(0.5-sdRoundRect(float64(x)+0.5, float64(y)+0.5, r, float64(radius)), 0), 1)
-			m.SetGray(x, y, color.Gray{Y: uint8(math.Round(a * 255))})
+	c := min(radius+1, w, h)
+	for _, x0 := range []int{0, max(w-c, 0)} {
+		for _, y0 := range []int{0, max(h-c, 0)} {
+			for y := y0; y < y0+c; y++ {
+				for x := x0; x < x0+c; x++ {
+					a := math.Min(math.Max(0.5-sdRoundRect(float64(x)+0.5, float64(y)+0.5, r, float64(radius)), 0), 1)
+					m.Pix[y*m.Stride+x] = uint8(math.Round(a * 255))
+				}
+			}
 		}
 	}
 	return m
 }
 
-// Shadow is a soft black shadow of the window at win, dropped slightly down, on a transparent cw×ch canvas.
+// Shadow is a soft black shadow of the window at win, dropped slightly down, on a transparent cw×ch canvas. Only the
+// window's area grown by the blur is computed; the rest stays transparent.
 func Shadow(cw, ch int, win image.Rectangle, radius int) *image.NRGBA {
 	s := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 	blur := math.Max(float64(max(win.Dx(), win.Dy()))/40, 4) // stays inside the padding (1/24)
 	r := win.Add(image.Pt(0, int(blur/2)))
-	for y := range ch {
-		for x := range cw {
+	area := r.Inset(-int(math.Ceil(blur))).Intersect(s.Bounds())
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
 			d := sdRoundRect(float64(x)+0.5, float64(y)+0.5, r, float64(radius))
 			t := math.Min(math.Max((d+blur)/(2*blur), 0), 1) // 0 deep inside, 1 at the outer edge of the blur
-			a := 0.45 * (1 - t*t*(3-2*t))
-			s.SetNRGBA(x, y, color.NRGBA{A: uint8(math.Round(a * 255))})
+			s.Pix[y*s.Stride+x*4+3] = uint8(math.Round(0.45 * (1 - t*t*(3-2*t)) * 255))
 		}
 	}
 	return s
@@ -91,12 +100,13 @@ func Gradient(cw, ch int) *image.NRGBA {
 	g := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 	for y := range ch {
 		t := float64(y) / float64(max(ch-1, 1))
-		var c [3]uint8
-		for i := range c {
-			c[i] = uint8(math.Round(top[i] + (bottom[i]-top[i])*t))
+		row := g.Pix[y*g.Stride : y*g.Stride+cw*4]
+		for i := range 3 {
+			row[i] = uint8(math.Round(top[i] + (bottom[i]-top[i])*t))
 		}
-		for x := range cw {
-			g.SetNRGBA(x, y, color.NRGBA{R: c[0], G: c[1], B: c[2], A: 255})
+		row[3] = 255
+		for x := 4; x < len(row); x *= 2 { // fill the row by doubling the first pixel
+			copy(row[x:], row[:x])
 		}
 	}
 	return g
@@ -208,7 +218,8 @@ func writePNG(path string, img image.Image) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
-	if err := png.Encode(f, img); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed} // scratch files, read once by ffmpeg
+	if err := enc.Encode(f, img); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("encode %s: %w", path, err)
 	}

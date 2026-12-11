@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ const tree = `{"type":"root","nodes":[{"type":"output","nodes":[{"type":"workspa
   "visible":true,"rect":{"x":500,"y":300,"width":200,"height":200},"nodes":[]}]}]}]}`
 
 type fake struct {
+	mu      sync.Mutex // the recording goroutine runs commands concurrently with the test
 	tree    string
 	focused string // tree after a `focus` command (the target gains focus)
 	slow    int    // this many `focus` commands have no effect before one sticks
@@ -47,7 +49,16 @@ func jpegOf(w, h int) []byte {
 	return b.Bytes()
 }
 
+// edit changes the fake's state under its lock.
+func (f *fake) edit(fn func(f *fake)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
 func (f *fake) Run(_ context.Context, argv []string, _ time.Duration) (run.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, argv)
 	if err := f.fail[argv[0]]; err != nil {
 		return run.Result{}, err
@@ -67,9 +78,11 @@ func (f *fake) Run(_ context.Context, argv []string, _ time.Duration) (run.Resul
 		return run.Result{Stdout: []byte(`[{"name":"seat0"}]`)}, nil
 	case strings.Contains(joined, "get_outputs"):
 		return run.Result{Stdout: []byte(`[{"active":true,"scale":1.0}]`)}, nil
+	case argv[0] == "grim" && slices.Contains(argv, "-c"): // a recording frame: tiny, so composing stays fast
+		return run.Result{Stdout: jpegOf(8, 6)}, nil
 	case argv[0] == "grim":
 		var w, h int
-		geom := strings.Fields(argv[2])[1]
+		geom := strings.Fields(argv[slices.Index(argv, "-g")+1])[1]
 		_, _ = fmtSscanf(geom, &w, &h)
 		var scale float64
 		if _, err := fmt.Sscanf(argv[slices.Index(argv, "-s")+1], "%g", &scale); err == nil && scale > 0 {

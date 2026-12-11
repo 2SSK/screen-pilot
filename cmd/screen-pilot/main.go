@@ -353,12 +353,30 @@ func status(ctx context.Context) error {
 	return nil
 }
 
-func serve(ctx context.Context) error {
+// newPilot is the tool logic as serve and record use it: your sway, the action log, the recording folder.
+func newPilot(ctx context.Context) (*pilot.Pilot, error) {
 	sc, r, err := client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lg, logErr := actlog.Open(logPath())
+	return &pilot.Pilot{Sway: sc, R: r, Nested: sandbox.Tools, Log: lg, LogErr: logErr, MaxEdge: 1280,
+		Settle: 300 * time.Millisecond, RecordDir: recordDir()}, nil
+}
+
+// recordDir is where agents' recordings go: ~/Videos/screen-pilot.
+func recordDir() string {
+	return filepath.Join(os.Getenv("HOME"), "Videos", "screen-pilot")
+}
+
+func serve(ctx context.Context) error {
+	p, err := newPilot(ctx)
 	if err != nil {
 		return err
 	}
-	lg, logErr := actlog.Open(logPath())
-	p := &pilot.Pilot{Sway: sc, R: r, Nested: sandbox.Tools, Log: lg, LogErr: logErr, MaxEdge: 1280, Settle: 300 * time.Millisecond}
-	return server.New(p, version).Run(ctx, &mcp.StdioTransport{})
+	err = server.New(p, version).Run(ctx, &mcp.StdioTransport{})
+	if p.Recording() { // the session ended mid-recording: keep what was filmed
+		_, _ = p.RecordStop(context.WithoutCancel(ctx))
+	}
+	return err
 }

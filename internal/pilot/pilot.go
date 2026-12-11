@@ -105,10 +105,18 @@ type Pilot struct {
 	LogErr  error
 	MaxEdge int
 	Settle  time.Duration
+	// RecordDir is where agents' recordings are saved (they name a file, never a path).
+	RecordDir string
 
 	mu   sync.Mutex
 	last *Shot
+
+	recMu sync.Mutex
+	rec   *recording
 }
+
+// asError is errors.As for a *Error.
+func asError(err error, target **Error) bool { return errors.As(err, target) }
 
 func (p *Pilot) do(ctx context.Context, tool string, args map[string]any, fn func(context.Context) (Reply, error)) (Reply, error) {
 	p.mu.Lock()

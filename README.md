@@ -80,15 +80,16 @@ Kill switch: `screen-pilot detach`
 (bind it: `bindsym $mod+Shift+p exec screen-pilot detach`). Every action is logged to
 `~/.local/state/screen-pilot/actions.jsonl`.
 
-| Agent tools | `screenshot` · `click` · `type` · `key` (optionally held) |
+| Agent tools | `screenshot` · `click` · `type` · `key` (optionally held) · `batch` · `record_start` · `record_stop` · `status` |
 |---|---|
 | **Your commands** | `launch -- CMD` · `sandbox [--headless] -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach [--kill]` · `status` · `record [--speed N] [--bg IMAGE] OUT.gif\|OUT.mp4` |
 | **Needs** | sway, grim, slurp, wtype, xdotool (`record`: ffmpeg) |
 | **Build** | `make build` · `make test` · `make lint` · `make test-integration` · `make cover` · `scripts/record-demo.sh` |
 
 The agent shares your mouse and keyboard: don't use the machine while it acts, and log in yourself when it asks.
-**Record a demo:** `screen-pilot record --speed 2 demo.gif` films the attached window (desktop or sandbox) with
-rounded corners and a soft shadow on a gradient, or on your wallpaper with `--bg ~/wallpaper.jpg`. Stop it with
-Ctrl+C or `screen-pilot detach`. `scripts/record-demo.sh` makes the GIF above this way, in a headless sandbox.
+**Record a demo:** ask the agent ("record a demo.gif while you do it": it calls `record_start` / `record_stop` and
+saves to `~/Videos/screen-pilot/`), or run `screen-pilot record --speed 2 demo.gif` yourself and stop with Ctrl+C.
+Either way you get the attached window only, with rounded corners and a soft shadow on a gradient (CLI: or your
+wallpaper with `--bg ~/wallpaper.jpg`). `scripts/record-demo.sh` makes the GIF above in a headless sandbox.
 
 Design and safety rules: [DESIGN.md](DESIGN.md).
