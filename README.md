@@ -82,9 +82,13 @@ Kill switch: `screen-pilot detach`
 
 | Agent tools | `screenshot` · `click` · `type` · `key` (optionally held) |
 |---|---|
-| **Your commands** | `launch -- CMD` · `sandbox [--headless] -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach [--kill]` · `status` |
-| **Needs** | sway, grim, slurp, wtype, xdotool |
+| **Your commands** | `launch -- CMD` · `sandbox [--headless] -- CMD` · `attach [NAME \| --id N]` · `windows` · `detach [--kill]` · `status` · `record [--speed N] [--bg IMAGE] OUT.gif\|OUT.mp4` |
+| **Needs** | sway, grim, slurp, wtype, xdotool (`record`: ffmpeg) |
 | **Build** | `make build` · `make test` · `make lint` · `make test-integration` · `make cover` · `scripts/record-demo.sh` |
 
 The agent shares your mouse and keyboard: don't use the machine while it acts, and log in yourself when it asks.
+**Record a demo:** `screen-pilot record --speed 2 demo.gif` films the attached window (desktop or sandbox) with
+rounded corners and a soft shadow on a gradient, or on your wallpaper with `--bg ~/wallpaper.jpg`. Stop it with
+Ctrl+C or `screen-pilot detach`. `scripts/record-demo.sh` makes the GIF above this way, in a headless sandbox.
+
 Design and safety rules: [DESIGN.md](DESIGN.md).

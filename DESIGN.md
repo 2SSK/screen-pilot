@@ -45,6 +45,17 @@ focus, pointer and keyboard are never used. `detach --kill` asks the nested sway
 signalled only if it still runs `sway`) and removes its directory. Measured with Stardew Valley: Xephyr + llvmpipe
 (the previous design) ~600 % CPU; nested sway on the Intel GPU ~3 % (window), ~7 % (headless at 30 Hz).
 
+## Record
+
+`screen-pilot record [--speed N] [--bg IMAGE] OUT.gif|OUT.mp4` (yours, not an agent tool) films the attached window
+until Ctrl+C, `detach`, the window closing, or 5 min. `grim -c -g <rect>` grabs JPEG frames at up to 12 fps on the
+target's display (your desktop, or the sandbox's: monitor recorders like gpu-screen-recorder cannot see a sandbox)
+into `~/.cache/screen-pilot/rec-*`, each with its real duration (an ffmpeg concat list), so playback speed is true
+even when a grab is slow. Then one ffmpeg run masks the window with rounded corners and lays it, with a soft shadow,
+on a padded background: a blue→pink gradient, or `--bg` scaled to cover. Mask, shadow and gradient are drawn in Go
+(signed distance to a rounded rectangle). GIF: 10 fps, ≤ 1280 px wide, own palette; MP4: H.264, 30 fps. The
+rectangle is fixed when recording starts, and on your desktop the window must stay on screen.
+
 ## Safety
 
 | Rule | How |
@@ -70,13 +81,14 @@ covering a click. Each look-act step takes ~0.5–1 s, so fast real-time games a
 | `internal/sway` | window tree, focus, seat cursor click, new-window lookup |
 | `internal/keys` | chord parsing, wtype/xdotool argv |
 | `internal/sandbox` | nested sway (window or headless), app environment, tools pointed at it, stop |
+| `internal/record` | frame grabbing, rounded mask, shadow, gradient, ffmpeg composition |
 | `internal/state` | `$XDG_RUNTIME_DIR/screen-pilot/target.json` |
 | `internal/actlog` | action log, token masking, rotation |
 | `internal/pilot` | the tools: focus, guards, coordinates, logging |
 | `internal/server` | MCP stdio wiring (official Go SDK) |
 
 Tests: `make test` (fakes, `-race`), `make test-integration` (a throwaway nested sway window drives real GTK and
-Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, golangci-lint, uinput grep). `scripts/record-demo.sh` re-records `docs/demo.gif`: a real Claude run drives a fresh Firefox profile on a free workspace of your desktop, recorded full screen. Pushing a `v*` tag runs `.github/workflows/release.yml`: tests, static linux amd64/arm64 binaries, GitHub release (what `scripts/install.sh` downloads).
+Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, golangci-lint, uinput grep). `scripts/record-demo.sh` re-records `docs/demo.gif`: a real Claude run drives a fresh Firefox profile in a headless sandbox while `screen-pilot record` films it. Pushing a `v*` tag runs `.github/workflows/release.yml`: tests, static linux amd64/arm64 binaries, GitHub release (what `scripts/install.sh` downloads).
 
 ## Findings that shaped it
 
@@ -94,6 +106,8 @@ Tk apps for ~10 s), `make cover` (combined ≥ 80 %), `make lint` (gofmt, vet, g
   A private X server (Xephyr/Xvfb) has no GPU: llvmpipe drew Stardew at ~600 % CPU, unthrottled → nested sway, which
   renders on the GPU. No window manager needed: sway is one.
 - Claude Code keeps every returned image on disk for the session → JPEG instead of PNG.
+- Looped still images never end in ffmpeg, so a composition with them never finishes → each loops for exactly the
+  recording's length (`-t`).
 - Window borders change sizes → never assume sizes; read rects from the tree and the scale from the PNG.
 
 ## Next (only if needed)

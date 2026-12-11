@@ -49,11 +49,14 @@ const usage = `screen-pilot: let an AI agent operate one window you choose on yo
                                  running). Needs wayvnc and gvncviewer
   screen-pilot detach [--kill]   stop the agent: no window attached, every action refused (bind to a key);
                                  --kill also shuts a sandbox down
+  screen-pilot record [--speed N] [--bg IMAGE] OUT.gif|OUT.mp4
+                                 film the attached window with rounded corners and a shadow on a background, until
+                                 Ctrl+C, detach or the window closes (at most 5 min). Needs ffmpeg
   screen-pilot status            attached window, log file, missing dependencies
   screen-pilot serve             MCP server on stdio (started by the agent client)
 `
 
-var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "sway", "dbus-run-session", "wayvnc", "gvncviewer"}
+var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "sway", "dbus-run-session", "wayvnc", "gvncviewer", "ffmpeg"}
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -83,6 +86,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return startSandbox(ctx, args)
 	case "view":
 		return view(ctx)
+	case "record":
+		return recordWindow(ctx, args)
 	case "status":
 		return status(ctx)
 	case "serve":
