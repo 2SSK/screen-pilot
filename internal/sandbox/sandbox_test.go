@@ -140,3 +140,18 @@ func TestOwnDir(t *testing.T) {
 		}
 	}
 }
+
+func TestVNCArgvIsWatchOnlyAndLocal(t *testing.T) {
+	a := vncArgv("/run/sb/vnc.sock", "Stardew Valley", 5903)
+	if a[0] != "wayvnc" || !slices.Contains(a, "--disable-input") || !slices.Contains(a, "--exit-on-disconnect") ||
+		a[len(a)-2] != "127.0.0.1" || a[len(a)-1] != "5903" || a[slices.Index(a, "--socket")+1] != "/run/sb/vnc.sock" {
+		t.Fatalf("wayvnc argv = %v", a)
+	}
+}
+
+func TestFreeVNCPort(t *testing.T) {
+	p, err := freeVNCPort()
+	if err != nil || p < 5900 || p > 5999 {
+		t.Fatalf("freeVNCPort = %d, %v", p, err)
+	}
+}

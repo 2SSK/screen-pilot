@@ -8,6 +8,8 @@ package test
 import (
 	"bufio"
 	"context"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -290,5 +292,40 @@ func TestSandboxStartFailsCleanly(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if left, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "screen-pilot", "sb-*")); len(left) != 0 {
 		t.Fatalf("a failed start left %v behind", left)
+	}
+}
+
+// TestSandboxStream serves a headless sandbox over watch-only VNC: a client gets the RFB handshake, and stop closes it.
+func TestSandboxStream(t *testing.T) {
+	nested(t)
+	if _, err := exec.LookPath("wayvnc"); err != nil {
+		t.Skip("missing wayvnc")
+	}
+	ctx := context.Background()
+	logFile := filepath.Join(t.TempDir(), "events.log")
+	app, _ := filepath.Abs(filepath.Join("..", "tests", "apps", "tk_logger.py"))
+	st, err := sandbox.Start(ctx, true, "800x600", []string{"/usr/bin/python3", app, logFile}, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sandbox.Stop(st.Sandbox)
+	addr, stop, err := sandbox.Stream(ctx, st.Sandbox, "tk-logger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	banner := make([]byte, 12)
+	if _, err := io.ReadFull(c, banner); err != nil || !strings.HasPrefix(string(banner), "RFB 003.") {
+		t.Fatalf("not a VNC server: %q %v", banner, err)
+	}
+	_ = c.Close()
+	stop()
+	if c, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+		_ = c.Close()
+		t.Fatal("the stream still listens after stop")
 	}
 }

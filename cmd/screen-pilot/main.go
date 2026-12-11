@@ -45,13 +45,15 @@ const usage = `screen-pilot: let an AI agent operate one window you choose on yo
                                  run an app in its own nested sway and attach it: the agent never moves your focus,
                                  mouse or keyboard. A normal window you can watch (it draws only while shown), or
                                  --headless: no window, keeps running off screen. Both render on the GPU
+  screen-pilot view               watch the sandbox in a viewer window (watch only; close it any time, the app keeps
+                                 running). Needs wayvnc and gvncviewer
   screen-pilot detach [--kill]   stop the agent: no window attached, every action refused (bind to a key);
                                  --kill also shuts a sandbox down
   screen-pilot status            attached window, log file, missing dependencies
   screen-pilot serve             MCP server on stdio (started by the agent client)
 `
 
-var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "sway", "dbus-run-session"}
+var deps = []string{"swaymsg", "grim", "slurp", "wtype", "xdotool", "sway", "dbus-run-session", "wayvnc", "gvncviewer"}
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -79,6 +81,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return detach(args)
 	case "sandbox":
 		return startSandbox(ctx, args)
+	case "view":
+		return view(ctx)
 	case "status":
 		return status(ctx)
 	case "serve":
@@ -255,6 +259,31 @@ func startSandbox(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("sandbox (%s): %s — %q. The agent can now use it without touching your desktop.\n", where, w.App, w.Title)
 	fmt.Println("Stop it with: screen-pilot detach --kill")
+	return nil
+}
+
+// view streams the attached sandbox to a watch-only viewer window until the viewer is closed.
+func view(ctx context.Context) error {
+	t, ok, err := state.LoadTarget()
+	if err != nil {
+		return err
+	}
+	if !ok || t.Sandbox == nil {
+		return errors.New("no sandbox attached: start one with `screen-pilot sandbox [--headless] -- CMD`")
+	}
+	addr, stop, err := sandbox.Stream(ctx, *t.Sandbox, t.App)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	_, port, _ := strings.Cut(addr, ":")
+	n, _ := strconv.Atoi(port)
+	viewer := exec.CommandContext(ctx, "gvncviewer", fmt.Sprintf("127.0.0.1:%d", n-5900))
+	viewer.Stdout, viewer.Stderr = os.Stdout, os.Stderr
+	fmt.Printf("watching %s (watch only) at %s; close the viewer window to stop\n", t.App, addr)
+	if err := viewer.Run(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("gvncviewer (install gtk-vnc, or open %s in any VNC viewer): %w", addr, err)
+	}
 	return nil
 }
 

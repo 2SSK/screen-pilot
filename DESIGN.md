@@ -36,6 +36,9 @@ window and attaches it (`sandbox` in target.json). Both modes render on the GPU 
 | default | `WLR_BACKENDS=wayland`: a normal, tiled window on your desktop; its output follows the window size | yes | no: a nested compositor only draws while shown (`E_NOT_RENDERING` explains) |
 | `--headless` | `WLR_BACKENDS=headless`, `WLR_LIBINPUT_NO_DEVICES=1`, output `WxH@30Hz` | no | yes |
 
+`screen-pilot view` lets you watch a sandbox: `wayvnc --disable-input` streams its screen to `127.0.0.1` and
+`gvncviewer` shows it, watch only (your mouse and keyboard never reach the app); closing the viewer stops the stream.
+
 Every tool then talks to the nested sway only: its IPC for windows and focus, `grim` on its Wayland display,
 `xdotool` on its Xwayland for keys and clicks (a headless seat has no pointer; XTEST into Xwayland needs none). Your
 focus, pointer and keyboard are never used. `detach --kill` asks the nested sway to exit over its socket (a pid is
